@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""One phone: its screen, its warm-up, its posts. A process of its own, with its own port, settings, memory and Reader.
+"""One Instagram on one phone: the screen, the warm-up, the posts. A process of its own, with its own port, settings,
+memory and Reader.
 
-server.py starts one of these for every phone and stops it. A worker knows the address of its phone and of no other.
+server.py starts one of these for every Instagram and stops it: one for the main Instagram of a phone and one for each
+clone. A worker knows the address of its phone and of no other. It knows of other Instagrams on the phone only that the
+screen may be taken: there is one screen, so whoever works holds a file, and the others wait for it.
 It takes one line of JSON at a time from server.py: {"serial": ..., "state": ...}. The end of input means: finish.
 """
 
@@ -22,7 +25,7 @@ from urllib.parse import parse_qs, urlparse
 
 import poster
 import steady
-from instagram import Hands, Run, Stopped
+from instagram import PACKAGE, Hands, Run, Stopped
 from phone import HERE, Adb, Mirror, Problem, Reader, explain, hold
 from taste import Memory, phrases, topic_words
 from web import Config, Door, Handler, Server
@@ -31,15 +34,19 @@ from web import Config, Door, Handler, Server
 class Job:
     """A warm-up or a post, with its log."""
 
-    def __init__(self, adb, serial, kind, plan, diary, lines=None, after=None):
-        """kind is a Walker, lines is the log to go on with, after is called with the outcome."""
+    def __init__(self, adb, serial, kind, plan, diary, lines=None, after=None, user=None, screen=None):
+        """kind is a Walker, lines is the log to go on with, after is called with the outcome.
+
+        user is the Android user of a clone, screen is the file that whoever works on this phone's screen holds.
+        """
         self.lines = deque(maxlen=500) if lines is None else lines
         self.problem, self.after = None, after
+        self.screen, self.waiting = screen, False
         self.stop = threading.Event()
         self.state = "running"
         self.result = ""
         self.reader = Reader(adb, serial)
-        self.hands = Hands(adb, serial, self.reader)
+        self.hands = Hands(adb, serial, self.reader, user)
         self.run = kind(self.hands, plan, self.log, self.stop, diary)
         self.plan, self.diary = plan, diary
         self.thread = threading.Thread(target=self._work, daemon=True)
@@ -47,6 +54,19 @@ class Job:
 
     def log(self, line):
         self.lines.append(time.strftime("%H:%M:%S ") + line)
+
+    def _turn(self):
+        """Waits until no other Instagram of this phone works on its screen. The file is ours until it is closed."""
+        while True:
+            held = hold(self.screen)
+            if held:
+                self.waiting = False
+                return held
+            if not self.waiting:
+                self.waiting = True
+                self.log("экран занят другим Instagram этого телефона, жду очереди")
+            if self.stop.wait(1):
+                raise Stopped
 
     def _alone(self):
         """Android lets only one program read the screen. Our own last reader may need a moment to go."""
@@ -58,9 +78,11 @@ class Job:
         raise Problem("Экран этого телефона уже читает другая программа: там идёт прогрев или выкладка. Останови её и запусти ещё раз")
 
     def _work(self):
-        state, result = "failed", ""
+        state, result, held = "failed", "", None
         try:
             self.run.start()
+            if self.screen:
+                held = self._turn()
             self._alone()
             whole = self.run.go()
             self.run.total("готово" if whole else "готово не полностью")
@@ -78,6 +100,9 @@ class Job:
             result = "Ошибка в программе: %s" % problem
             self.log("СТОП: " + result)
         self.reader.close()
+        self.waiting = False
+        if held:
+            held.close()
         try:
             self.run.remember()
             if self.after:
@@ -88,7 +113,7 @@ class Job:
         self.result, self.state = result, state
 
     def about(self):
-        return {"state": self.state, "result": self.result, "lines": list(self.lines)}
+        return {"state": self.state, "result": self.result, "lines": list(self.lines), "waiting": self.waiting}
 
 
 class Keeper:
@@ -96,8 +121,8 @@ class Keeper:
 
     WHAT = {"warm": "прогрев", "post": "выкладка"}
 
-    def __init__(self, adb, name, folder):
-        self.adb, self.name = adb, name
+    def __init__(self, adb, name, folder, user=None, screen=None):
+        self.adb, self.name, self.user, self.screen = adb, name, user, screen
         self.memory = Memory(os.path.join(folder, "memory.json"))
         self.diary = self.memory.diary(name)
         self.address, self.condition = None, "none"  # how adb calls the phone now, and the state it is in
@@ -136,6 +161,7 @@ class Keeper:
 
     def state(self):
         return {"serial": self.address, "state": self.condition, "memory": self.diary.about(),
+                "clone": self.user is not None, "busy": self.busy(),
                 "steady": steady.about(self.diary.record.get("steady")), "posted": self.diary.record.get("posted", {}),
                 **{kind: self.jobs[kind].about() if kind in self.jobs else None for kind in self.WHAT}}
 
@@ -188,6 +214,8 @@ class Keeper:
         if name not in [one["name"] for one in poster.carousels()]:
             raise Problem("Выбери карусель")
         self.free()
+        if self.busy():
+            raise Problem("На этом телефоне сейчас работает другой Instagram: там идёт прогрев или выкладка. Дождись конца или останови")
         self.launch("post", poster.Posting, {"name": name, "caption": caption, "need_vpn": bool(body.get("need_vpn"))})
 
     def running(self):
@@ -199,17 +227,38 @@ class Keeper:
         if kind:
             raise Problem("На этом телефоне уже идёт %s. Дождись конца или останови" % self.WHAT[kind])
 
+    def busy(self):
+        """Whether another Instagram of this phone is at its screen."""
+        for wait in (0.05, 0.05, 0):
+            if not self.screen or self.running():
+                return False
+            held = hold(self.screen)
+            if held:
+                held.close()
+                return False
+            time.sleep(wait)  # it may be just another look like this one
+        return True
+
+    def show(self):
+        """Brings this Instagram to the screen for the person."""
+        serial = self.serial
+        self.free()
+        if self.busy():
+            raise Problem("Экран занят: на этом телефоне работает другой Instagram")
+        Hands(self.adb, serial, None, self.user).open(PACKAGE)
+
     def launch(self, kind, walker, plan, lasting=None):
         serial = self.serial
+        ours = {"user": self.user, "screen": self.screen}
         with self.lock:
             self.free()
             job = self.jobs.get(kind)
             if not lasting:
-                self.jobs[kind] = Job(self.adb, serial, walker, plan, self.diary)
+                self.jobs[kind] = Job(self.adb, serial, walker, plan, self.diary, **ours)
                 return
             lines = job.lines if job and job.after else deque(maxlen=500)
             lines.append(time.strftime("%d.%m, постоянный режим, заход ") + str(lasting["rounds"] + 1))
-            self.jobs[kind] = Job(self.adb, serial, walker, plan, self.diary, lines, functools.partial(steady.after, lasting))
+            self.jobs[kind] = Job(self.adb, serial, walker, plan, self.diary, lines, functools.partial(steady.after, lasting), **ours)
 
     def end(self, kind):
         """Stops the post, or the warm-up together with the persistent mode."""
@@ -227,7 +276,7 @@ class Keeper:
             return
         # The time may have come while this program was closed or the phone was away.
         mode["next"] = steady.opening(time.time(), mode["since"], mode["until"])
-        if time.time() >= mode["next"]:
+        if time.time() >= mode["next"] and not self.busy():
             try:
                 self.launch("warm", Run, mode["plan"], mode)
             except Problem:
@@ -245,6 +294,8 @@ class Keeper:
         kind = self.running()
         if kind:
             raise Problem("Сейчас идёт %s. Останови, потом сохрани экран" % self.WHAT[kind])
+        if self.busy():
+            raise Problem("Экран занят: на этом телефоне работает другой Instagram")
         reader = Reader(self.adb, serial)
         try:
             package, nodes = reader.read()
@@ -446,6 +497,8 @@ class Desk(Handler):
                 raise Problem("Идёт прогрев. Останови его, потом забывай")
             keeper.diary.forget()
             keeper.memory.save()
+        elif path == "/api/open":
+            keeper.show()
         elif path == "/api/sees":
             return keeper.what_it_sees()
         else:
@@ -512,10 +565,12 @@ def listen(config, first):
 
 
 def main():
-    options = argparse.ArgumentParser(description="Один телефон. Запускает server.py")
-    options.add_argument("folder", help="папка этого телефона")
+    options = argparse.ArgumentParser(description="Один Instagram на одном телефоне. Запускает server.py")
+    options.add_argument("folder", help="папка этого Instagram")
     options.add_argument("--adb", required=True)
     options.add_argument("--port", type=int, required=True, help="с какого порта искать свободный")
+    options.add_argument("--screen", help="файл, который держит тот, кто сейчас работает на экране телефона")
+    options.add_argument("--user", type=int, help="номер профиля Android, если это клон Instagram")
     given = options.parse_args()
     # Ctrl+C reaches every process of the terminal, but it is server.py who decides here.
     for name in ("SIGINT", "SIGHUP"):
@@ -527,7 +582,7 @@ def main():
         if not lock:
             raise Problem("Этим телефоном уже управляет другая копия программы. Закрой её")
         config = Config(os.path.join(given.folder, "config.json"))
-        keeper = Keeper(Adb(given.adb), os.path.basename(os.path.abspath(given.folder)), given.folder)
+        keeper = Keeper(Adb(given.adb), os.path.basename(os.path.abspath(given.folder)), given.folder, given.user, given.screen)
         Desk.keeper, Desk.door = keeper, Door(config)
         server = listen(config, given.port)
     except Problem as problem:

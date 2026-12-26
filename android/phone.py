@@ -135,6 +135,28 @@ class Adb:
             name += "-" + hashlib.sha1(own.encode("ascii")).hexdigest()[:6]
         return number, name
 
+    def clones(self, serial, package):
+        """{Android user: title} of the copies of an app besides the main one.
+
+        The phone's own app cloner and a work profile keep a copy in a user that belongs to the main one and shares its
+        screen. A user for another person has a screen of its own and does not count.
+        """
+        main = self.shell(serial, "am", "get-current-user", timeout=5).strip()
+        found = {}
+        users = re.findall(r"UserInfo\{(\d+):.*:([0-9a-fA-F]+)\}\s+running", self.shell(serial, "pm", "list", "users", timeout=5))
+        for user, flags in users:
+            work = bool(int(flags, 16) & 0x20)
+            if user == main or not (work or int(flags, 16) & 0x1000 or user == "999"):
+                continue
+            try:
+                has = self.shell(serial, "pm", "list", "packages", "--user", user, package, timeout=5).splitlines()
+            except Problem:
+                continue  # a locked folder, or a phone that keeps its clones to itself
+            if "package:" + package in [line.strip() for line in has]:
+                title = "Рабочий профиль" if work and user != "999" else "Клон"
+                found[int(user)] = title + " " + user if title in found.values() else title
+        return found
+
     def address(self, serial):
         """The phone's address in the local network, not the one of a VPN on it."""
         lines = self.shell(serial, "ip", "-o", "-4", "addr", "show", "up")

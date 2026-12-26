@@ -59,6 +59,13 @@ def slides_of(name):
         raise Problem("Слайды не нарисовались: %s" % problem)
 
 
+class Elsewhere(Problem):
+    """The slides came up in another Instagram of the same phone."""
+
+    def __init__(self):
+        super().__init__("Слайды открылись в другом Instagram этого телефона. Пост не опубликован, закрой там редактор")
+
+
 class Posting(Walker):
     """One carousel, from the files to the feed."""
 
@@ -67,6 +74,7 @@ class Posting(Walker):
     def __init__(self, phone, plan, log, stop, diary):
         super().__init__(phone, plan, log, stop, diary)
         self.picked = False   # the feed is chosen in Android's list
+        self.choice, self.several = 0, 0  # which «Feed» of the list to take, and how many it has: a clone may add its own
         self.written = not plan["caption"]
         self.sent = False
         self.opening = plain(plan["caption"])[:30]
@@ -88,7 +96,15 @@ class Posting(Walker):
         self.phone.close(PACKAGE)
         self.rest(0.5)
         self.share(pictures)
-        self.edit()
+        try:
+            self.edit()
+        except Elsewhere:
+            if self.several < 2:
+                raise
+            self.log("открылся другой Instagram, беру второй Instagram Feed")
+            self.choice, self.picked = 1, False
+            self.share(pictures)
+            self.edit()
         return self.check()
 
     # To the phone
@@ -124,7 +140,12 @@ class Posting(Walker):
         hands = self.phone
         hands.adb.run("push", os.path.join(PROMO, "phone", "share.jar"), JAR, serial=hands.serial, timeout=60,
                       failure="Не смог передать программу на телефон")
-        said = hands.adb.run("shell", "CLASSPATH=%s app_process / Share %s %s" % (JAR, PACKAGE, " ".join(pictures)),
+        whose = ""
+        if hands.user is not None:
+            # The gallery belongs to the main user, and for a clone the address of a picture has to say so.
+            whose = "--user %d " % hands.user
+            pictures = [one.replace("content://", "content://%d@" % hands.main, 1) for one in pictures]
+        said = hands.adb.run("shell", "CLASSPATH=%s app_process / Share %s%s %s" % (JAR, whose, PACKAGE, " ".join(pictures)),
                              serial=hands.serial, timeout=30)
         if "opened" not in said.split():
             raise Problem("Instagram не принял слайды: " + said.strip().replace("failed: ", "")[-200:])
@@ -144,8 +165,9 @@ class Posting(Walker):
             once = [node for node in nodes if node.id in IDS["once"]]
             if self.picked and once:
                 return "once", once[0]
-            feed = [node for node in nodes for word in node.words if any(one in word.split() for one in WORDS["to_feed"])]
-            return ("sheet", feed[0]) if feed else (None, None)
+            feed = [node for node in nodes if any(one in word.split() for word in node.words for one in WORDS["to_feed"])]
+            self.several = len(feed)
+            return ("sheet", feed[min(self.choice, len(feed) - 1)]) if feed else (None, None)
         if package != PACKAGE:
             return None, None
         done = sorted(self.called(nodes, "caption_done"), key=lambda node: node.top)
@@ -182,6 +204,10 @@ class Posting(Walker):
         last, waited, times = None, 0, 0
         while True:
             package, nodes = self.phone.read()
+            if package == PACKAGE and not self.sure:
+                self.sure = self.mine()
+                if not self.sure:
+                    raise Elsewhere
             if package == PACKAGE:
                 self.guard([node for node in nodes if not node.edit])
             elif "permissioncontroller" in package or "packageinstaller" in package:
@@ -246,6 +272,8 @@ class Posting(Walker):
             return False
         if self.plan["need_vpn"]:
             self.require_vpn()
+        if not self.mine():
+            raise Elsewhere
         if self.stop.is_set():
             raise Stopped
         self.log("жму «Поделиться»")

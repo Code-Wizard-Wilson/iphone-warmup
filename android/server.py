@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The phones' screens and hands in a browser, from this computer or from anywhere.
 
-This is the common part: it finds the phones, starts and stops one worker.py for each of them, lets people in by the
-key and hands their requests over to the worker. It never reads or presses a phone's screen itself.
+This is the common part: it finds the phones and the Instagrams on them, starts and stops one worker.py for each, lets
+people in by the key and hands their requests over to the worker. It never reads or presses a phone's screen itself.
 """
 
 import argparse
@@ -22,6 +22,7 @@ import webbrowser
 from collections import deque
 from urllib.parse import urlparse
 
+from instagram import PACKAGE
 from phone import HERE, QUIET, Adb, Problem, explain, find_adb, place
 from taste import Memory
 from web import Config, Door, Handler, Server
@@ -131,12 +132,16 @@ class Tunnel:
 
 
 class Worker:
-    """A process that has one phone. When it dies, the others do not notice."""
+    """A process that has one Instagram of one phone. When it dies, the others do not notice."""
 
-    def __init__(self, name, title, adb, port):
-        self.name, self.title = name, title
-        self.folder = os.path.join(PHONES, name)
-        self.words = [sys.executable, os.path.join(HERE, "worker.py"), self.folder, "--adb", adb, "--port", str(port)]
+    def __init__(self, name, title, adb, port, user=None, label="Основной"):
+        """user is the Android user of a clone."""
+        self.owner, self.user, self.label = name, user, label
+        self.name = name if user is None else "%s-u%d" % (name, user)
+        self.title = title
+        self.folder = os.path.join(PHONES, self.name)
+        self.words = [sys.executable, os.path.join(HERE, "worker.py"), self.folder, "--adb", adb, "--port", str(port),
+                      "--screen", os.path.join(PHONES, name, "screen")] + ([] if user is None else ["--user", str(user)])
         self.lock = threading.Lock()
         self.process = None
         self.wanted = True
@@ -216,7 +221,7 @@ class Worker:
 
     def about(self):
         phone = self.phone
-        return {"name": self.name, "title": phone["name"] if phone else self.title, "on": self.wanted,
+        return {"name": self.name, "phone": self.owner, "label": self.label, "title": phone["name"] if phone else self.title, "on": self.wanted,
                 "ready": bool(self.port), "port": self.port, "problem": self.problem,
                 "serial": phone and phone["serial"], "state": phone["state"] if phone else "none",
                 "wireless": bool(phone) and phone["wireless"]}
@@ -232,6 +237,7 @@ class Panel:
         self.asking, self.looking = threading.Lock(), threading.Lock()
         self.workers = {}
         self.names = {}   # by adb's name of a phone, while it is connected
+        self.clones = {}  # by the phone's own name: when they were looked for, and {Android user: title}
         self.called = {}  # when a lost phone was last called over Wi-Fi
         self.closing = threading.Event()
         self.sockets = set()
@@ -259,7 +265,7 @@ class Panel:
     # Workers
 
     def look(self):
-        """Gives every connected phone its worker, and every worker its phone."""
+        """Gives every Instagram on every connected phone its worker, and every worker its phone."""
         with self.looking:
             phones = self.devices()
             here = {phone["serial"] for phone in phones}
@@ -279,13 +285,34 @@ class Panel:
                         self.workers[name] = Worker(name, phone["name"], self.adb.path, self.port + 1)
                 if serial in self.names:
                     found.setdefault(self.names[serial], []).append(phone)
-            for name, worker in list(self.workers.items()):
-                ways = found.get(name, [])
-                now = worker.phone["serial"] if worker.phone else None
+            for name, ways in found.items():
+                now = self.workers[name].phone
                 # The way in use stays, so that a second connection does not break a run. Then the cable is better.
-                ways.sort(key=lambda way: (way["state"] != "device", way["serial"] != now, way["wireless"]))
+                ways.sort(key=lambda way: (way["state"] != "device", way["serial"] != (now and now["serial"]), way["wireless"]))
+                self.look_for_clones(name, ways[0])
+            for worker in list(self.workers.values()):
+                way = found.get(worker.owner, [None])[0]
+                if way and way["state"] == "device" and worker.user is not None and worker.user not in self.clones[worker.owner][1]:
+                    way = dict(way, state="absent")
                 worker.keep()
-                worker.tell(ways[0] if ways else None)
+                worker.tell(way)
+
+    def look_for_clones(self, name, phone):
+        """A clone may be made or removed at any time, but not often."""
+        at, known = self.clones.get(name, (0, {}))
+        if phone["state"] != "device" or time.time() - at < 20:
+            self.clones.setdefault(name, (0, {}))
+            return
+        try:
+            known = self.adb.clones(phone["serial"], PACKAGE)
+        except Problem:
+            pass  # what was known stays
+        self.clones[name] = (time.time(), known)
+        for user, label in known.items():
+            worker = Worker(name, phone["name"], self.adb.path, self.port + 1, user, label)
+            if worker.name not in self.workers:
+                os.makedirs(worker.folder, exist_ok=True)
+                self.workers[worker.name] = worker
 
     def adopt(self, number, name):
         """Makes the phone's own folder and moves there what the common file knew about it."""
@@ -322,9 +349,9 @@ class Panel:
 
     def call(self):
         """adb forgets a phone on Wi-Fi when the connection breaks."""
-        for name, address in self.lost().items():
-            if address and time.time() - self.called.get(name, 0) > 60:
-                self.called[name] = time.time()
+        for address in set(self.lost().values()):
+            if address and time.time() - self.called.get(address, 0) > 60:
+                self.called[address] = time.time()
                 try:
                     self.connect(address)
                 except Problem:
@@ -342,7 +369,7 @@ class Panel:
     def state(self):
         return {"phones": self.devices(), "problem": self.phones_problem, "tunnel": self.tunnel.about(),
                 "workers": [worker.about() for _, worker in sorted(self.workers.items())],
-                "missing": len(self.lost()), "local_key": self.door.key}
+                "missing": len({re.sub(r"-u\d+$", "", name) for name in self.lost()}), "local_key": self.door.key}
 
     # Connections
 
@@ -428,7 +455,7 @@ class Gate(Handler):
         if path == "/api/worker":
             worker = panel.workers.get(body.get("name"))
             if not worker:
-                raise Problem("Такого телефона здесь ещё не было")
+                raise Problem("Такого Instagram здесь ещё не было")
             worker.turn(bool(body.get("on")))
             return {}
         if path == "/api/tunnel":

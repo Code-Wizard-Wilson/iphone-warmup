@@ -5,6 +5,8 @@
    "text": "Телефон не даёт нажимать. На Xiaomi, Redmi и POCO включи «Отладка по USB (настройки безопасности)» в меню разработчика и перезагрузи телефон", "retry": false},
   {"match": ["no permissions", "insufficient permissions for device"],
    "text": "Компьютеру не хватает прав на USB. Переткни кабель, на Linux добавь правило udev для телефона", "retry": false},
+  {"match": ["device absent"],
+   "text": "Этого клона Instagram сейчас нет на телефоне: он выключен или удалён", "retry": false},
   {"match": ["more than one device"],
    "text": "Подключено несколько телефонов. Выбери нужный", "retry": false},
   {"match": ["UiAutomationService", "already registered"],

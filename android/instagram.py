@@ -72,6 +72,14 @@ class Walker:
     def __init__(self, phone, plan, log, stop, diary):
         """phone is a Hands object, plan is a dict, log takes a line, stop is an Event, diary remembers."""
         self.phone, self.plan, self.log, self.stop, self.diary = phone, plan, log, stop, diary
+        self.sure = False  # that the Instagram on the screen is ours and not another one of this phone
+
+    def mine(self):
+        """The markup of the screen is the same for the main Instagram and a clone, so Android is asked."""
+        seen = self.phone.mine()
+        if seen is None and self.phone.user is not None:
+            raise Problem("Телефон не говорит, какой из его Instagram открыт, поэтому ничего не нажимаю")
+        return seen is not False
 
     def start(self):
         """The first lines of the log."""
@@ -131,6 +139,9 @@ class Walker:
     def require_vpn(self):
         if not self.phone.vpn():
             self.phone.close(PACKAGE)
+            if self.phone.user is not None:
+                raise Problem("Этот Instagram идёт мимо VPN, поэтому закрыт. У клона свой профиль Android, и VPN из основного "
+                              "профиля на него обычно не действует")
             raise Problem("VPN на телефоне выключен, Instagram закрыт. Включи приложение с прокси и запусти ещё раз")
 
 
@@ -221,6 +232,13 @@ class Run(Walker):
             if self.stop.is_set():
                 raise Stopped
             package, nodes = self.phone.read()
+            if package == PACKAGE and not self.sure:
+                self.sure = self.mine()
+                if not self.sure:
+                    self.log("на экране другой Instagram этого телефона, открываю свой")
+                    self.phone.open(PACKAGE)
+                    self.rest(2, 2.5)
+                    continue
             if package == PACKAGE:
                 self.guard(nodes)
             refuse = self.refusal(nodes)
@@ -236,6 +254,7 @@ class Run(Walker):
             gone += 1
             if gone == 3:
                 self.log("на экране не Instagram (%s), открываю его снова" % (package or "пусто"))
+                self.sure = False
                 self.phone.open(PACKAGE)
             self.rest(1.2)
         raise Problem("Instagram не остаётся на экране. Посмотри, что поверх него")
@@ -353,6 +372,10 @@ class Run(Walker):
         excuse = self.why_not(post, score)
         if excuse:
             self.log("%s: %s, %s" % (name, why, excuse))
+            return
+        if not self.mine():
+            self.sure = False
+            self.log("%s: %s, без лайка, на экране другой Instagram" % (name, why))
             return
         self.tap(post.like)
         for wait in (0.4, 1.2):
@@ -581,10 +604,12 @@ class Run(Walker):
             self.require_vpn()
 
     def enter(self):
+        self.sure = False
         self.phone.open(PACKAGE)
         self.rest(2.5, 3.2)
 
     def go(self):
+        self.began = time.monotonic()
         self.phone.prepare()
         if self.plan["need_vpn"]:
             self.require_vpn()
@@ -662,8 +687,11 @@ class Run(Walker):
 class Hands:
     """What a run may do with the phone."""
 
-    def __init__(self, adb, serial, reader):
-        self.adb, self.serial, self.reader = adb, serial, reader
+    def __init__(self, adb, serial, reader, user=None):
+        """user is the number of the Android user where a clone of Instagram lives, None means the main one."""
+        self.adb, self.serial, self.reader, self.user = adb, serial, reader, user
+        self.whose = () if user is None else ("--user", user)
+        self.main = 0
         self.size = self.density = None
 
     def shell(self, *words, **options):
@@ -693,6 +721,10 @@ class Hands:
         self.size = tuple(int(value) for value in found[-1])
         found = re.findall(r"density: (\d+)", self.shell("wm", "density"))
         self.density = int(found[-1]) if found else round(self.size[0] / 1080 * 420)
+        try:
+            self.main = int(self.shell("am", "get-current-user"))
+        except ValueError:
+            pass
         self.key("WAKEUP")
         try:
             self.adb.shell(self.serial, "wm", "dismiss-keyguard")
@@ -716,18 +748,28 @@ class Hands:
 
     def open(self, package):
         try:
-            found = self.shell("cmd", "package", "resolve-activity", "--brief", "-c", "android.intent.category.LAUNCHER", package)
+            found = self.shell("cmd", "package", "resolve-activity", "--brief", *self.whose, "-c", "android.intent.category.LAUNCHER", package)
         except Problem as problem:
             if problem.retry:
                 raise
             found = ""
         activity = next((line.strip() for line in reversed(found.splitlines()) if line.strip().startswith(package + "/")), None)
         if not activity:
-            raise NeedsPerson("Instagram не установлен на этом телефоне")
-        self.shell("am", "start", "-n", activity)
+            raise NeedsPerson("Instagram не установлен на этом телефоне" if self.user is None else "Этого клона Instagram на телефоне больше нет")
+        self.shell("am", "start", *self.whose, "-n", activity)
 
     def close(self, package):
-        self.shell("am", "force-stop", package)
+        # Without a user Android would close every Instagram of the phone.
+        self.shell("am", "force-stop", *(self.whose or ("--user", "current")), package)
+
+    def mine(self):
+        """Whether what is in front runs in our Android user. None when the phone does not tell."""
+        state = self.shell("dumpsys", "activity", "activities")
+        for name in ("topResumedActivity", "ResumedActivity"):
+            seen = re.search(name + r"[:=]\s*ActivityRecord\{\S+ u(\d+) ", state)
+            if seen:
+                return int(seen[1]) == (self.main if self.user is None else self.user)
+        return None
 
     def locked(self):
         state = self.shell("dumpsys", "window")
@@ -735,4 +777,13 @@ class Hands:
 
     def vpn(self):
         """A VPN app always gets a tun interface, the built-in IPsec gets ipsec."""
+        if self.user is not None:
+            return self.vpn_covers()
         return bool(re.search(r"\b(tun|ppp|ipsec|wg)\d+\s+inet6? ", self.shell("ip", "-o", "addr", "show", "up")))
+
+    def vpn_covers(self):
+        """A VPN serves the Android users it was made for, so for a clone the routes are looked at."""
+        said = self.shell("pm", "list", "packages", "-U", *self.whose, PACKAGE)
+        uid = next((int(number) for name, number in re.findall(r"package:(\S+) uid:(\d+)", said) if name == PACKAGE), None)
+        ranges = re.findall(r"uidrange (\d+)-(\d+) lookup (?:tun|ppp|ipsec|wg)\d", self.shell("ip", "rule"))
+        return uid is not None and any(int(first) <= uid <= int(last) for first, last in ranges)

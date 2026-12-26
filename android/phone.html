@@ -92,6 +92,7 @@
       <button role="tab" data-tab="post" aria-selected="false">Карусель</button>
     </div>
 
+    <p id="queue" class="soft" role="status" hidden></p>
     <div class="card" data-panel="hands">
       <h2>Набрать текст</h2>
       <form class="row" id="typing">
@@ -105,6 +106,7 @@
       </div>
       <h2>Кнопки</h2>
       <div class="row">
+        <button id="open">Открыть Instagram</button>
         <button data-key="power">Питание</button>
         <button data-key="volume_down">Тише</button>
         <button data-key="volume_up">Громче</button>
@@ -246,7 +248,7 @@ async function refresh() {
   render(); look();
 }
 
-const states = { none: 'Телефон не подключён. Когда он вернётся, экран откроется сам', unauthorized: 'Нажми на телефоне «Разрешить»', offline: 'Телефон не отвечает, переткни кабель', authorizing: 'Подключается', 'no permissions': 'Нет прав на USB' };
+const states = { absent: 'Этого клона сейчас нет на телефоне: он выключен или удалён', none: 'Телефон не подключён. Когда он вернётся, экран откроется сам', unauthorized: 'Нажми на телефоне «Разрешить»', offline: 'Телефон не отвечает, переткни кабель', authorizing: 'Подключается', 'no permissions': 'Нет прав на USB' };
 function report(job, result, log) {
   const running = !!job && job.state === 'running';
   result.hidden = !job || running; log.hidden = !job;
@@ -257,18 +259,20 @@ function report(job, result, log) {
 }
 function render() {
   const warming = !!state.warm && state.warm.state === 'running', posting = !!state.post && state.post.state === 'running';
-  const steady = state.steady, lasts = !!steady && steady.on;
+  const steady = state.steady, lasts = !!steady && steady.on, waiting = !!((warming && state.warm.waiting) || (posting && state.post.waiting));
+  $('queue').hidden = !(state.busy || waiting);
+  $('queue').textContent = waiting ? 'Жду, пока освободится экран: на нём работает другой Instagram этого телефона' : 'На экране сейчас работает другой Instagram этого телефона. Прогрев можно запустить, он подождёт очереди';
   $('go').disabled = warming || posting || lasts || !serial; $('stop').disabled = !warming && !lasts;
   $('steady').hidden = !(lasts || (steady && steady.note)); $('steady').className = steady && steady.note && !lasts ? 'bad' : '';
   if (steady) {
     $('steady').textContent = !lasts ? 'Постоянный режим остановлен. ' + steady.note
       : !serial ? 'Постоянный режим включён и ждёт телефон. Когда он подключится, прогрев продолжится сам'
-      : warming ? 'Постоянный режим, идёт заход ' + (steady.rounds + 1)
+      : warming ? 'Постоянный режим, ' + (state.warm.waiting ? 'ждёт очереди' : 'идёт') + ' заход ' + (steady.rounds + 1)
       : 'Постоянный режим включён, заходов было ' + steady.rounds + '. Следующий ' + when(steady.next) + (steady.note ? '. Причина: ' + steady.note : '');
   }
   report(state.warm, $('result'), $('log')); report(state.post, $('post-result'), $('post-log'));
-  $('post-stop').disabled = !posting; $('post-go').disabled = warming || posting || !serial || !chosen();
-  $('post-go').textContent = warming ? 'Сначала останови прогрев' : 'Выложить карусель';
+  $('post-stop').disabled = !posting; $('post-go').disabled = warming || posting || state.busy || !serial || !chosen();
+  $('post-go').textContent = warming ? 'Сначала останови прогрев' : state.busy ? 'Экран занят' : 'Выложить карусель';
   const put = state.posted[$('carousel').value];
   $('posted').hidden = !put; $('posted').textContent = put ? 'Выкладывал с этого телефона ' + when(put, true) : '';
 
@@ -300,6 +304,8 @@ function hangUp() {
 function closeDecoder() { if (decoder && decoder.state !== 'closed') decoder.close(); decoder = null; }
 
 function look() {
+  // Another phone or another Instagram is in view instead, and nobody would see the picture.
+  if (frameElement && !frameElement.offsetParent) return hangUp();
   if (document.hidden || lost) return;
   if (!serial) {
     hangUp();
@@ -453,6 +459,7 @@ $('dark').onclick = () => { dark = !dark; send({ type: 'screen', on: !dark }); $
 $('quality').onchange = () => send({ type: 'quality', name: $('quality').value });
 $('full').onclick = () => { if (document.fullscreenElement) document.exitFullscreen(); else if ($('stage').requestFullscreen) $('stage').requestFullscreen(); else flash('Этот браузер не умеет на весь экран', true); };
 function save(blob, name) { const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = name; link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 5000); }
+$('open').onclick = () => press($('open'), () => ask('api/open', {}));
 $('shot').onclick = () => { if (gotFrame) screen_.toBlob((blob) => save(blob, 'phone.png')); };
 
 // Panels
@@ -483,7 +490,7 @@ $('run').onsubmit = (event) => {
   press($('go'), () => ask('api/start', { ...much, query: $('query').value, topic: $('topic').value, skip: $('skip').value, likes: picked('likes'), max_likes: whole('max'), day_likes: whole('day'), need_vpn: $('vpn').checked }));
 };
 $('stop').onclick = () => press($('stop'), () => ask('api/stop', { what: 'warm' }));
-$('forget').onclick = () => { if (confirm('Забыть просмотренные посты и выученные слова этого телефона? Счёт лайков за сегодня останется.')) press($('forget'), async () => { await ask('api/forget', {}); flash('Забыл, следующий прогон начнёт учиться заново'); }); };
+$('forget').onclick = () => { if (confirm('Забыть просмотренные посты и выученные слова этого Instagram? Счёт лайков за сегодня останется.')) press($('forget'), async () => { await ask('api/forget', {}); flash('Забыл, следующий прогон начнёт учиться заново'); }); };
 $('sees').onclick = () => press($('sees'), async () => save(new Blob([JSON.stringify(await ask('api/sees', {}), null, 1)], { type: 'application/json' }), 'screen.json'));
 
 // The carousel

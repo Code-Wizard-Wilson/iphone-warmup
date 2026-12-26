@@ -52,6 +52,9 @@
   .column > header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 12px 8px; }
   .column b { display: block; font-weight: 600; }
   .column iframe { flex: 1; width: 100%; border: 0; }
+  .copies { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 8px; }
+  .copies button { flex: 1 1 120px; min-width: 0; padding: 0 8px; color: var(--muted); background: transparent; }
+  .copies button[aria-pressed=true] { background: #fff; color: var(--text); border-color: var(--gold); }
   .column > p { padding: 24px 12px; text-align: center; }
   #none, #waiting { padding: 0 12px; }
   #none { margin: 12vh auto; max-width: 460px; text-align: center; }
@@ -117,6 +120,13 @@
         <label style="flex-basis: 170px"><span>Адрес с основного экрана отладки</span><input type="text" id="address" placeholder="192.168.1.5:41234" autocomplete="off"></label>
         <button style="margin-bottom: 10px">Подключить</button>
       </form>
+      <h2>Несколько Instagram на одном телефоне</h2>
+      <ol>
+        <li>На телефоне: Настройки, в поиске «Клонирование приложений» или App Cloner, включи Instagram</li>
+        <li>Открой клон с рабочего стола и войди во второй аккаунт</li>
+        <li>До полминуты, и над экраном этого телефона появятся кнопки «Основной» и «Клон»</li>
+      </ol>
+      <p class="soft">У каждого Instagram своя программа, настройки, память и счёт лайков. Экран у телефона один, поэтому прогревы на нём идут по очереди.</p>
     </div>
 
     <div class="card" data-panel="access" hidden>
@@ -182,52 +192,93 @@ $('login-form').onsubmit = async (event) => {
   try { await login($('key').value.trim().split('#key=').pop()); } catch (problem) { $('login-problem').textContent = problem.message; }
 };
 
-// One column for one phone. What is in it comes from the program of that phone, this page only gives it a place.
+// One column for one phone. A phone may have several Instagrams, each with a program of its own: the column shows one of
+// them at a time, and their pages stay as they were. What is in a page comes from its program.
 
-const columns = new Map();
-const states = { device: 'готов', unauthorized: 'нажми на телефоне «Разрешить»', offline: 'не отвечает, переткни кабель', authorizing: 'подключается', 'no permissions': 'нет прав на USB', none: 'не подключён' };
-function column(name) {
+const columns = new Map(), doing = {};
+const states = { device: 'готов', unauthorized: 'нажми на телефоне «Разрешить»', offline: 'не отвечает, переткни кабель', authorizing: 'подключается', 'no permissions': 'нет прав на USB', absent: 'клон выключен или удалён', none: 'не подключён' };
+function column(phone) {
   const box = document.createElement('article'), head = document.createElement('header'), text = document.createElement('div');
-  const title = document.createElement('b'), note = document.createElement('span'), power = document.createElement('button'), why = document.createElement('p');
-  box.className = 'column'; box.dataset.phone = name; note.className = 'soft';
-  power.onclick = () => press(power, () => ask('/api/worker', { name, on: power.dataset.on !== '1' }));
-  text.append(title, note); head.append(text, power); box.append(head, why);
-  return { box, title, note, power, why, frame: null };
+  const title = document.createElement('b'), note = document.createElement('span'), power = document.createElement('button'), why = document.createElement('p'), copies = document.createElement('div');
+  box.className = 'column'; box.dataset.phone = phone; note.className = 'soft'; copies.className = 'copies'; copies.setAttribute('role', 'group'); copies.setAttribute('aria-label', 'Instagram на этом телефоне');
+  const one = { box, title, note, power, why, copies, frames: new Map(), shown: localStorage.getItem('copy ' + phone) || '' };
+  power.onclick = () => press(power, () => ask('/api/worker', { name: one.shown, on: power.dataset.on !== '1' }));
+  text.append(title, note); head.append(text, power); box.append(head, copies, why);
+  return one;
+}
+function drawColumn(one, workers) {
+  if (!workers.some((worker) => worker.name === one.shown)) one.shown = workers[0].name;
+  const worker = workers.find((each) => each.name === one.shown);
+  one.box.setAttribute('aria-label', worker.title);
+  one.title.textContent = worker.title;
+  one.note.textContent = (worker.state === 'device' ? (worker.wireless ? 'Wi-Fi ' + worker.serial : 'кабель') : states[worker.state] || worker.state) + (worker.port ? ', порт ' + worker.port : '');
+  one.power.dataset.on = worker.on ? '1' : '0'; one.power.textContent = worker.on ? 'Выключить' : 'Включить';
+  one.power.title = workers.length > 1 ? 'Останавливает и включает программу только этого Instagram' : 'Останавливает и включает программу только этого телефона';
+  // Several Instagrams of the phone
+  one.copies.hidden = workers.length < 2;
+  const view = JSON.stringify([workers.map((each) => [each.name, each.label, doing[each.name] || '']), one.shown]);
+  if (one.copies.dataset.now !== view) {
+    one.copies.dataset.now = view;
+    const focused = one.copies.contains(document.activeElement);
+    one.copies.replaceChildren(...workers.map((each) => {
+      const button = document.createElement('button');
+      button.textContent = each.label + (doing[each.name] ? ': ' + doing[each.name] : ''); button.dataset.copy = each.name; button.setAttribute('aria-pressed', each.name === one.shown);
+      button.onclick = () => { one.shown = each.name; localStorage.setItem('copy ' + each.phone, each.name); drawColumns(); };
+      return button;
+    }));
+    if (focused) one.copies.querySelector('[aria-pressed=true]').focus();
+  }
+  // A frame lives as long as the program behind it.
+  for (const [name, frame] of one.frames) if (!workers.some((each) => each.name === name && each.ready)) { frame.remove(); one.frames.delete(name); }
+  if (worker.ready && !one.frames.has(worker.name)) {
+    const frame = document.createElement('iframe');
+    frame.title = 'Телефон ' + worker.title + (workers.length > 1 ? ', ' + worker.label : ''); frame.allow = 'fullscreen; clipboard-read; clipboard-write'; frame.src = '/phone/' + worker.name + '/';
+    one.frames.set(worker.name, frame); one.box.append(frame);
+  }
+  for (const [name, frame] of one.frames) frame.hidden = name !== worker.name;
+  one.why.hidden = worker.ready; one.why.className = worker.problem ? 'bad' : 'soft';
+  one.why.textContent = !worker.on ? 'Программа выключена. Остальные работают' : worker.problem || 'Запускаю программу';
 }
 function drawColumns() {
-  const workers = state.workers;
-  for (const [name, one] of columns) if (!workers.some((worker) => worker.name === name)) { one.box.remove(); columns.delete(name); }
-  if (!workers.some((worker) => worker.name === now)) now = workers.length ? workers[0].name : '';
-  for (const worker of workers) {
-    if (!columns.has(worker.name)) { const fresh = column(worker.name); columns.set(worker.name, fresh); $('columns').append(fresh.box); }
-    const one = columns.get(worker.name);
-    one.box.classList.toggle('now', worker.name === now); one.box.setAttribute('aria-label', worker.title);
-    one.title.textContent = worker.title;
-    one.note.textContent = (worker.state === 'device' ? (worker.wireless ? 'Wi-Fi ' + worker.serial : 'кабель') : states[worker.state] || worker.state) + (worker.port ? ', порт ' + worker.port : '');
-    one.power.dataset.on = worker.on ? '1' : '0'; one.power.textContent = worker.on ? 'Выключить' : 'Включить';
-    one.power.title = 'Останавливает и включает программу только этого телефона';
-    // The frame lives as long as the program behind it.
-    if (worker.ready && !one.frame) { one.frame = document.createElement('iframe'); one.frame.title = 'Телефон ' + worker.title; one.frame.allow = 'fullscreen; clipboard-read; clipboard-write'; one.frame.src = '/phone/' + worker.name + '/'; one.box.append(one.frame); }
-    if (!worker.ready && one.frame) { one.frame.remove(); one.frame = null; }
-    one.why.hidden = worker.ready; one.why.className = worker.problem ? 'bad' : 'soft';
-    one.why.textContent = !worker.on ? 'Программа этого телефона выключена. Другие телефоны работают' : worker.problem || 'Запускаю программу этого телефона';
+  const phones = new Map();
+  for (const worker of state.workers) phones.set(worker.phone, [...(phones.get(worker.phone) || []), worker]);
+  for (const [phone, one] of columns) if (!phones.has(phone)) { one.box.remove(); columns.delete(phone); }
+  if (!phones.has(now)) now = phones.size ? phones.keys().next().value : '';
+  for (const [phone, workers] of phones) {
+    if (!columns.has(phone)) { const fresh = column(phone); columns.set(phone, fresh); $('columns').append(fresh.box); }
+    columns.get(phone).box.classList.toggle('now', phone === now);
+    drawColumn(columns.get(phone), workers);
   }
-  $('pick').hidden = workers.length < 2;
-  if ($('pick').dataset.now !== JSON.stringify([workers.map((one) => one.title), now])) {
-    $('pick').dataset.now = JSON.stringify([workers.map((one) => one.title), now]);
-    $('pick').replaceChildren(...workers.map((worker) => { const one = document.createElement('button'); one.textContent = worker.title; one.setAttribute('aria-pressed', worker.name === now); one.onclick = () => { now = worker.name; localStorage.setItem('column', now); drawColumns(); }; return one; }));
+  $('pick').hidden = phones.size < 2;
+  const names = [...phones].map(([phone, workers]) => [phone, workers[0].title]);
+  if ($('pick').dataset.now !== JSON.stringify([names, now])) {
+    $('pick').dataset.now = JSON.stringify([names, now]);
+    $('pick').replaceChildren(...names.map(([phone, title]) => { const one = document.createElement('button'); one.textContent = title; one.setAttribute('aria-pressed', phone === now); one.onclick = () => { now = phone; localStorage.setItem('column', now); drawColumns(); }; return one; }));
   }
-  const unready = state.phones.filter((phone) => phone.state !== 'device' && !workers.some((worker) => worker.serial === phone.serial)).map((phone) => phone.name + ': ' + (states[phone.state] || phone.state));
-  $('none').hidden = workers.length > 0;
+  const unready = state.phones.filter((phone) => phone.state !== 'device' && !state.workers.some((worker) => worker.serial === phone.serial)).map((phone) => phone.name + ': ' + (states[phone.state] || phone.state));
+  $('none').hidden = phones.size > 0;
   $('none-text').textContent = unready.join('. ') || state.problem || 'Телефонов пока нет';
-  const news = workers.length ? unready : [];
+  const news = phones.size ? unready : [];
   if (state.missing) news.push('Постоянный режим включён и ждёт телефон' + (state.missing > 1 ? 'ы: ' + state.missing : '') + '. Когда он подключится, прогрев продолжится сам');
   $('waiting').hidden = !news.length; $('waiting').textContent = news.join('. ');
+}
+
+// Of several Instagrams on one phone only one is in view, so the buttons tell what the others do.
+async function askCopies() {
+  const several = state.workers.filter((worker) => worker.ready && state.workers.some((other) => other !== worker && other.phone === worker.phone));
+  await Promise.all(several.map(async (worker) => {
+    try {
+      const its = await ask('/phone/' + worker.name + '/api/state'), job = [its.warm, its.post].find((one) => one && one.state === 'running');
+      doing[worker.name] = job ? (job.waiting ? 'ждёт очереди' : job === its.warm ? 'греет' : 'выкладывает') : its.steady && its.steady.on ? 'постоянно' : '';
+    } catch { doing[worker.name] = ''; }
+  }));
 }
 
 async function refresh() {
   try { state = await ask('/api/state'); } catch (problem) { if (!$('app').hidden) flash(problem.message, true); return; }
   $('app').hidden = false; $('login').hidden = true;
+  await askCopies();
+  if (!state) return;  // the key has changed meanwhile
   drawColumns(); drawPhones(); drawTunnel();
 }
 

@@ -6,19 +6,26 @@ import android.os.Bundle;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Arrays;
 
 /**
  * Opens several pictures in one app, as the gallery's "Share" button does.
  *
  * The phone's own "am" command can pass one picture only. Started over adb by app_process:
- *   Share PACKAGE content://... content://...
+ *   Share [--user NUMBER] PACKAGE content://... content://...
+ * The number is the Android user where a clone of the app lives.
  * Prints "opened", or "failed: reason".
  */
 public final class Share {
     private static final int CURRENT_USER = -2;
+    private static int user = CURRENT_USER;
 
     public static void main(String[] args) {
         try {
+            if (args[0].equals("--user")) {
+                user = Integer.parseInt(args[1]);
+                args = Arrays.copyOfRange(args, 2, args.length);
+            }
             int result = open(args, true);
             System.out.println(result >= 0 && result < 100 ? "opened" : "failed: code " + result);
         } catch (Throwable problem) {
@@ -71,6 +78,6 @@ public final class Share {
                 Class.forName("android.os.IBinder"), String.class, int.class, int.class,
                 Class.forName("android.app.ProfilerInfo"), Bundle.class, int.class);
         return (int) start.invoke(manager, null, "com.android.shell", intent, intent.getType(),
-                null, null, 0, 0, null, null, CURRENT_USER);
+                null, null, 0, 0, null, null, user);
     }
 }
