@@ -158,6 +158,8 @@
   .note { color: var(--muted); font-size: 13px; margin: 12px 0; }
   #flash.bad { color: var(--bad); }
   .run.bad b { color: var(--bad); }
+  /* Stays in sight when the button pressed is far down the page. */
+  #flash:not(:empty) { position: sticky; top: 8px; z-index: 5; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
   #flash { min-height: 1.5em; margin: -8px 0 12px; color: var(--gold); font-size: 13px; }
   .runs { margin-top: 8px; }
   .run { padding: 8px 0; border-top: 1px solid rgba(42, 32, 20, 0.08); }
