@@ -2,3 +2,4 @@ warmup
 __pycache__/
 *.pyc
 .DS_Store
+android/config.json*

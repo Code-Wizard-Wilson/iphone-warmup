@@ -1,0 +1,22 @@
+[
+  {"match": ["unauthorized", "failed to authenticate"],
+   "text": "Телефон ждёт разрешения. Разблокируй его и нажми «Разрешить» в окне отладки по USB", "retry": false},
+  {"match": ["INJECT_EVENTS", "Injecting to another application", "Injecting input events requires"],
+   "text": "Телефон не даёт нажимать. На Xiaomi, Redmi и POCO включи «Отладка по USB (настройки безопасности)» в меню разработчика и перезагрузи телефон", "retry": false},
+  {"match": ["no permissions", "insufficient permissions for device"],
+   "text": "Компьютеру не хватает прав на USB. Переткни кабель, на Linux добавь правило udev для телефона", "retry": false},
+  {"match": ["more than one device"],
+   "text": "Подключено несколько телефонов. Выбери нужный", "retry": false},
+  {"match": ["UiAutomationService", "already registered"],
+   "text": "Экран телефона уже читает другая программа автоматизации. Закрой её и запусти ещё раз", "retry": true},
+  {"match": ["No space left on device", "ENOSPC"],
+   "text": "На телефоне кончилось место", "retry": false},
+  {"match": ["Wrong password", "Failed: Unable to start pairing client", "protocol fault (couldn't read status"],
+   "text": "Код не подошёл или устарел. Открой на телефоне новое окно с кодом и введи его сразу", "retry": false},
+  {"match": ["Connection refused", "No route to host", "failed to connect", "cannot connect", "Network is unreachable", "Operation timed out"],
+   "text": "По этому адресу телефон не отвечает. Проверь адрес с портом и что телефон и компьютер в одной сети", "retry": true},
+  {"match": ["' not found", "device not found", "no devices/emulators", "device offline", "device still authorizing"],
+   "text": "Связь с телефоном оборвалась", "retry": true, "unsent": true},
+  {"match": ["error: closed", "timed out", "Broken pipe", "Connection reset"],
+   "text": "Связь с телефоном оборвалась", "retry": true}
+]

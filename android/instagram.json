@@ -1,0 +1,25 @@
+{
+  "package": "com.instagram.android",
+  "ids": {
+    "feed": ["feed_tab"],
+    "reels": ["clips_tab"],
+    "search": ["search_tab"],
+    "field": ["action_bar_search_edit_text", "row_search_edit_text"],
+    "like": ["row_feed_button_like", "like_button"],
+    "author": ["row_feed_photo_profile_name", "clips_author_username"],
+    "suggestion": ["row_search_keyword_title"],
+    "tile": ["image_button", "grid_card_layout_container"]
+  },
+  "words": {
+    "feed": ["home", "главная", "лента"],
+    "reels": ["reels", "рилс", "видео reels"],
+    "search": ["search and explore", "поиск и интересное", "search", "поиск"],
+    "like": ["like", "нравится", "поставить \"нравится\"", "поставить «нравится»"],
+    "liked": ["liked", "unlike", "вам понравилось", "больше не нравится", "убрать отметку \"нравится\""],
+    "ad": ["sponsored", "реклама", "ad"],
+    "limited": ["попробуйте позже", "повторите попытку позже", "попробуйте еще раз позже", "действие заблокировано", "мы ограничиваем", "try again later", "action blocked", "we limit how often"],
+    "check": ["подтвердите, что это вы", "подтвердите, что вы человек", "подтвердите свой аккаунт", "мы подозреваем автоматическ", "confirm it's you", "confirm you're human", "confirm your account", "we suspect automated"],
+    "login": ["забыли пароль?", "forgot password?"],
+    "refuse": ["не сейчас", "not now", "не разрешать", "запретить", "запретить доступ", "don't allow", "deny", "skip", "пропустить"]
+  }
+}
