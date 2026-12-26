@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Экран и связь</title>
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #f6f3ec;
+    --card: #fffdf8;
+    --line: rgba(42, 32, 20, 0.14);
+    --text: #1c1915;
+    --muted: #5f594f;
+    --gold: #8a4e12;
+    --gold-dim: #a56a2a;
+    --ok: #1d7a38;
+    --bad: #b42318;
+    --wait: #5f594f;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    font: 15px/1.45 "Avenir Next", "Segoe UI", sans-serif;
+    color: var(--text);
+    background: var(--bg);
+  }
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background-image:
+      radial-gradient(1.2px 1.2px at 12% 18%, rgba(60,40,20,.28) 50%, transparent 52%),
+      radial-gradient(1px 1px at 28% 72%, rgba(60,40,20,.18) 50%, transparent 52%),
+      radial-gradient(1.4px 1.4px at 70% 22%, rgba(60,40,20,.22) 50%, transparent 52%),
+      radial-gradient(1px 1px at 84% 64%, rgba(60,40,20,.16) 50%, transparent 52%),
+      radial-gradient(1px 1px at 46% 40%, rgba(60,40,20,.14) 50%, transparent 52%),
+      radial-gradient(1.2px 1.2px at 62% 86%, rgba(60,40,20,.18) 50%, transparent 52%);
+  }
+  .planet {
+    position: fixed;
+    border-radius: 50%;
+    pointer-events: none;
+    background: radial-gradient(circle at 32% 30%, #fff6e4, #d7b98a 42%, #b08958 74%);
+    opacity: 0.28;
+  }
+  .p1 { width: 72px; height: 72px; top: 78px; left: 46%; }
+  .p2 { width: 110px; height: 110px; top: 120px; right: 8%; opacity: 0.4; }
+  .p3 { width: 54px; height: 54px; top: 46%; left: 38%; opacity: 0.35; }
+  .p4 { width: 84px; height: 84px; bottom: 12%; left: 22%; opacity: 0.3; }
+  .p5 { width: 46px; height: 46px; bottom: 18%; right: 14%; opacity: 0.4; }
+  .app {
+    position: relative;
+    z-index: 1;
+    display: grid;
+    grid-template-columns: 248px 1fr;
+    min-height: 100vh;
+  }
+  aside {
+    padding: 22px 16px 28px;
+    border-right: 1px solid var(--line);
+    background: rgba(255, 253, 248, 0.94);
+  }
+  .brand { display: flex; gap: 10px; align-items: center; margin-bottom: 18px; }
+  .mark {
+    width: 36px; height: 36px; border-radius: 10px;
+    display: grid; place-items: center;
+    border: 1px solid var(--line);
+    color: var(--gold);
+    font-weight: 650;
+  }
+  .brand b { display: block; font-size: 14px; }
+  .brand span { color: var(--muted); font-size: 12px; }
+  .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 18px; }
+  .modes button, .nav button, .tools button, .ghost {
+    font: inherit; color: var(--text); background: transparent;
+    border: 1px solid transparent; border-radius: 10px; cursor: pointer;
+  }
+  .modes button { padding: 8px 0; border-color: var(--line); color: var(--muted); }
+  .modes button.on { color: var(--text); border-color: var(--gold-dim); }
+  .nav { display: flex; flex-direction: column; gap: 2px; }
+  .nav button {
+    text-align: left; padding: 8px 10px; color: var(--muted);
+  }
+  .nav button.on { color: var(--text); background: rgba(138, 78, 18, 0.08); }
+  .nav .badge {
+    float: right; min-width: 18px; text-align: center;
+    border-radius: 99px; background: #efe6d6; color: var(--gold); font-size: 12px;
+  }
+  .side-label {
+    margin: 22px 10px 8px;
+    color: var(--gold-dim);
+    font-size: 11px;
+    letter-spacing: 0.14em;
+  }
+  #devices { display: flex; flex-direction: column; gap: 8px; }
+  .device {
+    display: grid; grid-template-columns: 28px 1fr; gap: 8px;
+    padding: 8px; border-radius: 12px; border: 1px solid var(--line);
+    background: #fff; cursor: pointer; text-align: left;
+    color: inherit; font: inherit;
+  }
+  .device.on { border-color: var(--gold-dim); }
+  .num {
+    width: 28px; height: 28px; border-radius: 8px;
+    display: grid; place-items: center; border: 1px solid var(--line); color: var(--gold);
+  }
+  .device b { display: block; font-weight: 600; }
+  .device small { color: var(--muted); }
+  .dot { color: var(--ok); }
+  main { padding: 22px 28px 40px; }
+  .kicker { color: var(--gold-dim); font-size: 11px; letter-spacing: 0.16em; margin: 0 0 4px; }
+  h1 { font-size: 28px; font-weight: 600; letter-spacing: -0.03em; margin: 0 0 16px; }
+  .view { display: none; }
+  .view.on { display: block; }
+  .split { display: grid; grid-template-columns: minmax(340px, 460px) minmax(340px, 1fr); gap: 16px; align-items: start; }
+  .card {
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    background: var(--card);
+    padding: 16px;
+  }
+  .card h2 { margin: 0; font-size: 16px; font-weight: 600; }
+  .meta { color: var(--muted); font-size: 13px; margin-top: 4px; }
+  .row-head { display: flex; justify-content: space-between; gap: 12px; align-items: start; }
+  .pill {
+    border: 1px solid var(--line); border-radius: 999px;
+    padding: 4px 10px; color: var(--gold); font-size: 12px; white-space: nowrap;
+  }
+  .phone {
+    margin: 12px auto 8px; width: auto; height: min(520px, 58vh); aspect-ratio: 1170 / 2532;
+    border-radius: 32px; border: 1px solid rgba(42, 32, 20, 0.2);
+    background: #111; position: relative; overflow: hidden;
+    box-shadow: 0 10px 28px rgba(42, 32, 20, 0.12), inset 0 0 0 8px #f7f3ea;
+  }
+  .phone img { width: 100%; height: 100%; object-fit: contain; display: block; background: #111; }
+  .phone .empty {
+    position: absolute; inset: 0; display: grid; place-items: center;
+    text-align: center; padding: 24px; color: var(--gold);
+  }
+  .phone .empty b { display: block; font-size: 20px; margin-bottom: 6px; }
+  .phone .empty span { color: var(--muted); font-size: 13px; }
+  .bar {
+    position: absolute; left: 50%; bottom: 14px; width: 92px; height: 4px;
+    margin-left: -46px; border-radius: 99px; background: rgba(244, 240, 230, 0.7);
+  }
+  .tools { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .tools button, .ghost {
+    border-color: var(--line); color: var(--gold); padding: 8px 12px; background: #fff;
+  }
+  .tools button:disabled, .ghost:disabled { opacity: 0.45; cursor: default; }
+  .check { display: flex; justify-content: space-between; gap: 12px; align-items: center; padding: 11px 0; border-bottom: 1px solid rgba(42, 32, 20, 0.08); }
+  .check span { color: var(--muted); font-size: 12px; border: 1px solid var(--line); border-radius: 999px; padding: 3px 8px; }
+  .check.ok span { color: var(--ok); }
+  .check.bad span { color: var(--bad); }
+  .note { color: var(--muted); font-size: 13px; margin: 12px 0; }
+  #flash { min-height: 1.2em; color: var(--gold); font-size: 13px; }
+  .runs { margin-top: 8px; }
+  .run { padding: 8px 0; border-top: 1px solid rgba(42, 32, 20, 0.08); }
+  .run b { font-weight: 600; }
+  .run span { color: var(--muted); }
+  label.field { display: block; margin: 0 0 12px; }
+  label.field span, .stack span { display: block; margin-bottom: 6px; color: var(--muted); font-size: 13px; }
+  input, textarea {
+    width: 100%; background: #fff; color: var(--text);
+    border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; font: inherit;
+  }
+  textarea { min-height: 88px; resize: vertical; }
+  .choices { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+  .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+  .go {
+    width: 100%; border: 0; border-radius: 12px; padding: 12px;
+    background: var(--gold); color: #fffdf8; font: 650 15px/1 inherit; cursor: pointer;
+  }
+  .go:disabled { opacity: 0.5; cursor: default; }
+  pre {
+    margin: 14px 0 0; min-height: 140px; white-space: pre-wrap;
+    background: #f7f4ee; border-radius: 12px; padding: 12px; color: #2a261f;
+    font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  .hidden { display: none; }
+  .wide-shot { width: min(420px, 100%); border-radius: 28px; border: 1px solid var(--line); background: #111; }
+  .strip { display: flex; gap: 8px; overflow-x: auto; padding: 4px 0 8px; }
+  .strip button {
+    flex: 0 0 auto; width: 96px; padding: 4px; border: 1px solid var(--line);
+    border-radius: 12px; background: #fff; color: var(--text); font: inherit; cursor: pointer;
+  }
+  .strip img { width: 100%; height: auto; border-radius: 8px; display: block; background: #111; }
+  .strip small { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; line-height: 1.2; }
+  @media (max-width: 980px) {
+    .app { grid-template-columns: 1fr; }
+    .split { grid-template-columns: 1fr; }
+    aside { border-right: 0; border-bottom: 1px solid var(--line); }
+  }
+</style>
+</head>
+<body>
+<div class="planet p1"></div>
+<div class="planet p2"></div>
+<div class="planet p3"></div>
+<div class="planet p4"></div>
+<div class="planet p5"></div>
+<div class="app">
+  <aside>
+    <div class="brand"><div class="mark">П</div><div><b>Прогрев</b><span>Пульт телефона</span></div></div>
+    <div class="modes">
+      <button type="button" id="mode-phone" class="on">iPhone</button>
+      <button type="button" id="mode-browser">Браузер</button>
+    </div>
+    <nav class="nav" id="nav">
+      <button type="button" data-view="overview">Обзор</button>
+      <button type="button" data-view="link" class="on">Экран и связь</button>
+      <button type="button" data-view="watch">Просмотр</button>
+      <button type="button" data-view="reels">Reels Spam</button>
+      <button type="button" data-view="materials">Материалы</button>
+      <button type="button" data-view="needs">Нужна проверка <i class="badge" id="need-badge">0</i></button>
+      <button type="button" data-view="settings">Настройки</button>
+      <button type="button" data-view="tools">Инструменты</button>
+      <button type="button" data-view="journal">Журнал</button>
+    </nav>
+    <div class="side-label" id="device-count">УСТРОЙСТВА</div>
+    <div id="devices"></div>
+  </aside>
+  <main>
+    <p class="kicker">РАБОЧЕЕ ПРОСТРАНСТВО</p>
+    <h1 id="title">Экран и связь</h1>
+
+    <section class="view" id="view-browser">
+      <div class="card">
+        <h2>Браузер</h2>
+        <p class="note">Сайт Instagram здесь не открывается. Прогрев идёт в приложении на телефоне по кабелю.</p>
+      </div>
+    </section>
+
+    <section class="view on" id="view-link">
+      <div class="split">
+        <div class="card">
+          <div class="row-head">
+            <div>
+              <h2 id="screen-title">Экран</h2>
+              <div class="meta" id="screen-time">Обновлено —</div>
+            </div>
+            <div class="pill">Только просмотр</div>
+          </div>
+          <div class="tools">
+            <button type="button" id="connect">Подключить управление</button>
+            <button type="button" id="disconnect">Отключить</button>
+            <button type="button" id="home">Home</button>
+            <button type="button" id="ip">Проверить IP сети</button>
+            <button type="button" id="refresh-screen">Обновить экран</button>
+          </div>
+          <div class="phone" id="phone">
+            <div class="empty" id="phone-empty"><div><b id="phone-name">iPhone</b><span>Снимок ещё не снят</span></div></div>
+            <img id="shot" alt="" hidden>
+            <div class="bar" id="phone-bar"></div>
+          </div>
+          <h2 style="margin-top:14px">Все кадры</h2>
+          <p class="note" id="frames-note">Появятся по одному, когда пойдёт прогрев.</p>
+          <div class="strip" id="frames"></div>
+        </div>
+        <div class="card">
+          <h2>Состояние связи</h2>
+          <p class="note">Проверка не запускает серию</p>
+          <div id="rows"></div>
+          <p class="note" id="status-note"></p>
+          <div class="meta" id="checked">Проверено: —</div>
+          <p class="note" id="signature">Сведения последнего подключения.</p>
+          <div class="tools">
+            <button type="button" id="check">Проверить связь</button>
+            <button type="button" id="signature-btn">Обновить подпись</button>
+            <button type="button" id="again">Подтвердил — продолжить</button>
+          </div>
+          <p class="note">После доверия разработчику на iPhone нажми «Подтвердил — продолжить». Проверка использует то, что уже стоит, и подпись не меняет. Установку заново не начинает. Режим разработчика сам не включаю.</p>
+          <div class="tools">
+            <button type="button" id="save">Сохранить диагностику</button>
+          </div>
+          <h2 style="margin-top:18px">Последние запуски</h2>
+          <div class="meta" id="build">Результат запуска и версия кода</div>
+          <div class="runs" id="runs"></div>
+          <div id="flash"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" id="view-overview">
+      <div class="card" id="overview"></div>
+    </section>
+
+    <section class="view" id="view-watch">
+      <div class="card">
+        <div class="row-head">
+          <h2>Просмотр</h2>
+          <button type="button" class="ghost" id="refresh-screen-2">Обновить экран</button>
+        </div>
+        <p class="note">Снимок с телефона. Это не повтор экрана Mac.</p>
+        <img id="shot-2" class="wide-shot" alt="Экран телефона" hidden>
+        <p class="note" id="watch-empty">Снимка ещё нет.</p>
+      </div>
+    </section>
+
+    <section class="view" id="view-reels">
+      <div class="card">
+        <h2>Reels Spam</h2>
+        <p class="note">Лента, рилсы и поиск на телефоне. Сайт Instagram не открывается.</p>
+        <form id="form">
+          <div class="choices">
+            <label><input type="radio" name="mode" value="random" checked> Случайно, до числа</label>
+            <label><input type="radio" name="mode" value="exact"> Свои числа</label>
+          </div>
+          <label class="field" id="upto-wrap"><span>До</span><input id="upto" type="number" min="1" value="5"></label>
+          <div id="exact" class="grid3 hidden">
+            <label class="field"><span>Лента</span><input id="feed" type="number" min="0" value="5"></label>
+            <label class="field"><span>Рилсы</span><input id="reels" type="number" min="0" value="5"></label>
+            <label class="field"><span>Поиск</span><input id="search" type="number" min="0" value="4"></label>
+          </div>
+          <label class="field"><span>Слова поиска</span><input id="query" type="text" value="нейросети"></label>
+          <button class="go" id="go" type="submit">Запустить</button>
+        </form>
+        <pre id="log">Ждёт.</pre>
+      </div>
+    </section>
+
+    <section class="view" id="view-materials">
+      <div class="card">
+        <h2>Материалы</h2>
+        <p class="note">Слова, которые уйдут в поиск на телефоне.</p>
+        <label class="field"><span>Слова</span><textarea id="words">нейросети</textarea></label>
+        <button type="button" class="ghost" id="use-words">Поставить в поиск</button>
+      </div>
+    </section>
+
+    <section class="view" id="view-needs">
+      <div class="card" id="needs"></div>
+    </section>
+
+    <section class="view" id="view-settings">
+      <div class="card">
+        <h2>Настройки</h2>
+        <p class="note">Телефон по кабелю, команды напрямую. Повтор экрана Mac не используется.</p>
+        <p class="note">Лайк на каждый третий новый кадр, если сердце ещё не красное. Точка лайка каждый раз другая.</p>
+        <p class="note">Комментарии и подписки не ставятся. В конце скрипт уходит с ролика на ленту.</p>
+        <p class="note">Поиск набирает слова и открывает первый кадр.</p>
+      </div>
+    </section>
+
+    <section class="view" id="view-tools">
+      <div class="card">
+        <h2>Инструменты</h2>
+        <p class="note">Те же действия, что на экране связи. Серию они не запускают.</p>
+        <div class="tools">
+          <button type="button" id="connect-2">Подключить управление</button>
+          <button type="button" id="disconnect-2">Отключить</button>
+          <button type="button" id="home-2">Home</button>
+          <button type="button" id="ip-2">Проверить IP сети</button>
+          <button type="button" id="check-2">Проверить связь</button>
+          <button type="button" id="save-2">Сохранить диагностику</button>
+        </div>
+        <p class="note" id="ip-line"></p>
+      </div>
+    </section>
+
+    <section class="view" id="view-journal">
+      <div class="card">
+        <h2>Журнал</h2>
+        <pre id="log-2">Ждёт.</pre>
+      </div>
+    </section>
+  </main>
+</div>
+<script>
+const $ = (id) => document.querySelector(id);
+let selected = "";
+let status = null;
+let mode = "phone";
+let view = "link";
+
+const titles = {
+  overview: "Обзор",
+  link: "Экран и связь",
+  watch: "Просмотр",
+  reels: "Reels Spam",
+  materials: "Материалы",
+  needs: "Нужна проверка",
+  settings: "Настройки",
+  tools: "Инструменты",
+  journal: "Журнал"
+};
+
+function udid() { return selected; }
+
+function show(next) {
+  view = next;
+  document.querySelectorAll("#nav button").forEach((button) => {
+    button.classList.toggle("on", button.dataset.view === next);
+  });
+  document.querySelectorAll("main .view").forEach((section) => section.classList.remove("on"));
+  if (mode === "browser") {
+    $("#view-browser").classList.add("on");
+    $("#title").textContent = "Браузер";
+    return;
+  }
+  const section = $("#view-" + next);
+  if (section) section.classList.add("on");
+  const name = status && status.device ? status.device.name : "";
+  $("#title").textContent = titles[next] + (name ? " · " + name : "");
+}
+
+$("#nav").addEventListener("click", (event) => {
+  const button = event.target.closest("button");
+  if (!button) return;
+  mode = "phone";
+  $("#mode-phone").classList.add("on");
+  $("#mode-browser").classList.remove("on");
+  show(button.dataset.view);
+});
+$("#mode-phone").addEventListener("click", () => {
+  mode = "phone";
+  $("#mode-phone").classList.add("on");
+  $("#mode-browser").classList.remove("on");
+  show(view);
+});
+$("#mode-browser").addEventListener("click", () => {
+  mode = "browser";
+  $("#mode-browser").classList.add("on");
+  $("#mode-phone").classList.remove("on");
+  show(view);
+});
+
+function paintDevices(devices) {
+  $("#device-count").textContent = "УСТРОЙСТВА  " + devices.length;
+  const box = $("#devices");
+  box.innerHTML = "";
+  if (!devices.length) {
+    box.innerHTML = "<p class='note'>На кабеле пусто.</p>";
+    return;
+  }
+  if (!selected) selected = devices[0].udid;
+  devices.forEach((device) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "device" + (device.udid === selected ? " on" : "");
+    const ready = status && status.device && status.device.udid === device.udid && status.control && (status.rows || []).every((item) => item.state === "ok");
+    const mark = ready ? "Готов" : "На кабеле";
+    button.innerHTML = "<div class='num'>" + device.index + "</div><div><b>" + device.name + "</b><small class='dot'>● " + mark + " · " + device.model + "</small></div>";
+    button.addEventListener("click", () => { selected = device.udid; check(); });
+    box.appendChild(button);
+  });
+}
+
+function paintShot() {
+  const has = status && status.screenAt;
+  const url = "/screen.png?t=" + encodeURIComponent(status ? status.screenAt : "");
+  ["#shot", "#shot-2"].forEach((id) => {
+    const img = $(id);
+    if (!has) { img.hidden = true; return; }
+    img.hidden = false;
+    img.alt = "Экран iPhone";
+    if (!img.getAttribute("src") || !img.src.includes(encodeURIComponent(status.screenAt))) img.src = url;
+  });
+  $("#phone-empty").hidden = !!has;
+  $("#phone-bar").hidden = !!has;
+  $("#watch-empty").hidden = !!has;
+  $("#screen-time").textContent = "Обновлено " + (status && status.screenAt ? status.screenAt : "—");
+  const device = status && status.device;
+  $("#phone-name").textContent = device ? device.name : "iPhone";
+  $("#screen-title").textContent = "Экран · " + (device ? device.name : "нет телефона");
+}
+
+function paintStatus() {
+  if (!status) return;
+  paintDevices(status.devices || []);
+  const rows = status.rows || [];
+  const bad = rows.filter((item) => item.state !== "ok").length;
+  $("#need-badge").textContent = String(bad);
+  $("#rows").innerHTML = rows.map((item) =>
+    "<div class='check " + item.state + "'><div>" + item.title + "</div><span>" + item.label + "</span></div>"
+  ).join("");
+  $("#status-note").textContent = status.note || "";
+  $("#checked").textContent = "Проверено: " + (status.checkedAt || "—");
+  $("#signature").textContent = status.signature || "";
+  $("#build").textContent = "Результат запуска и версия кода · сборка " + (status.build || "—");
+  $("#ip-line").textContent = status.ip || "";
+  const runs = status.runs || [];
+  $("#runs").innerHTML = runs.length ? runs.map((run) =>
+    "<div class='run'><b>" + run.at + " · " + run.state + "</b><br><span>" + (run.args || "") + "</span>" +
+    (run.result ? "<br><span>" + run.result + "</span>" : "") + "</div>"
+  ).join("") : "<p class='note'>Запусков ещё не было.</p>";
+  const device = status.device;
+  const overview = device
+    ? "<h2>" + device.name + "</h2><p class='note'>" + device.model + " · iOS " + device.version + " · " + device.connection + "</p><p class='note'>" + status.note + "</p>"
+    : "<h2>Телефона нет</h2><p class='note'>Подключи iPhone кабелем.</p>";
+  $("#overview").innerHTML = overview + "<div>" + rows.map((item) => item.title + ": " + item.label).join("<br>") + "</div>";
+  const needs = rows.filter((item) => item.state !== "ok");
+  $("#needs").innerHTML = needs.length
+    ? "<h2>Нужна проверка</h2>" + needs.map((item) => "<p class='note'>" + item.title + " · " + item.label + "</p>").join("")
+    : "<h2>Нужна проверка</h2><p class='note'>Сейчас всё на месте.</p>";
+  paintShot();
+  if (mode === "phone") show(view);
+}
+
+function flash(text) { $("#flash").textContent = text || ""; }
+
+async function post(url) {
+  flash("Секунду, жму кнопку на телефоне.");
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ udid: udid() })
+    });
+    const data = await res.json();
+    flash(data.message || data.error || data.signature || data.ip || (data.ok ? "Готово." : "Кнопка не сработала."));
+    if (data.rows) status = data;
+    else status = await (await fetch("/api/status?udid=" + encodeURIComponent(udid()))).json();
+    paintStatus();
+    return data;
+  } catch (err) {
+    flash("Кнопка не дошла до телефона. Обнови страницу и нажми ещё раз.");
+    return { ok: false };
+  }
+}
+
+async function check() {
+  flash("Проверяю связь.");
+  try {
+    const res = await fetch("/api/status?udid=" + encodeURIComponent(udid()));
+    status = await res.json();
+    flash("");
+    paintStatus();
+  } catch (err) {
+    flash("Связь со страницей пропала. Обнови её.");
+  }
+}
+
+$("#check").addEventListener("click", check);
+$("#check-2").addEventListener("click", check);
+$("#connect").addEventListener("click", () => post("/api/connect"));
+$("#connect-2").addEventListener("click", () => post("/api/connect"));
+$("#disconnect").addEventListener("click", () => post("/api/disconnect"));
+$("#disconnect-2").addEventListener("click", () => post("/api/disconnect"));
+$("#home").addEventListener("click", () => post("/api/home"));
+$("#home-2").addEventListener("click", () => post("/api/home"));
+$("#ip").addEventListener("click", () => post("/api/ip"));
+$("#ip-2").addEventListener("click", () => post("/api/ip"));
+$("#refresh-screen").addEventListener("click", () => post("/api/screen"));
+$("#refresh-screen-2").addEventListener("click", () => post("/api/screen"));
+$("#signature-btn").addEventListener("click", () => post("/api/signature"));
+$("#again").addEventListener("click", () => post("/api/recheck"));
+$("#save").addEventListener("click", async () => {
+  const data = await post("/api/diagnostics");
+  if (data.ok) flash("Диагностика сохранена. Файл можно забрать.");
+});
+$("#save-2").addEventListener("click", () => $("#save").click());
+
+const savedWords = localStorage.getItem("warmup-words");
+if (savedWords) $("#words").value = savedWords;
+$("#words").addEventListener("input", () => localStorage.setItem("warmup-words", $("#words").value));
+$("#use-words").addEventListener("click", () => {
+  $("#query").value = $("#words").value.trim() || "нейросети";
+  mode = "phone";
+  show("reels");
+});
+
+const form = $("#form");
+const exact = $("#exact");
+const uptoWrap = $("#upto-wrap");
+function syncMode() {
+  const random = form.mode.value === "random";
+  exact.classList.toggle("hidden", random);
+  uptoWrap.classList.toggle("hidden", !random);
+}
+form.addEventListener("change", syncMode);
+syncMode();
+
+async function pullLog() {
+  const res = await fetch("/log");
+  const data = await res.json();
+  const text = data.text || "Ждёт.";
+  $("#log").textContent = text;
+  $("#log-2").textContent = text;
+  $("#go").disabled = data.running;
+  $("#go").textContent = data.running ? "Идёт" : "Запустить";
+}
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  $("#go").disabled = true;
+  const body = {
+    mode: form.mode.value,
+    upto: Number($("#upto").value),
+    feed: Number($("#feed").value),
+    reels: Number($("#reels").value),
+    search: Number($("#search").value),
+    query: $("#query").value,
+    udid: udid()
+  };
+  const res = await fetch("/start", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  const data = await res.json();
+  if (!res.ok) $("#log").textContent = data.error || "Не запустилось";
+  pullLog();
+  check();
+});
+let frameSig = "";
+async function pullFrames() {
+  try {
+    const res = await fetch("/api/frames");
+    const data = await res.json();
+    const frames = data.frames || [];
+    const sig = frames.map((frame) => frame.file).join(",");
+    const note = $("#frames-note");
+    if (!frames.length) {
+      note.hidden = false;
+      note.textContent = "Появятся по одному, когда пойдёт прогрев. Прошлый прогон их не сохранил.";
+      if (frameSig !== sig) { $("#frames").innerHTML = ""; frameSig = sig; }
+      return;
+    }
+    note.hidden = true;
+    if (sig === frameSig) return;
+    frameSig = sig;
+    const box = $("#frames");
+    box.innerHTML = "";
+    frames.forEach((frame) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.innerHTML = "<img alt='" + frame.label + "' src='/frames/" + frame.file + "'><small>" + frame.label + "</small>";
+      button.addEventListener("click", () => {
+        const img = $("#shot");
+        img.hidden = false;
+        img.alt = frame.label;
+        img.src = "/frames/" + frame.file;
+        $("#phone-empty").hidden = true;
+        $("#phone-bar").hidden = true;
+        $("#screen-time").textContent = frame.label;
+      });
+      box.appendChild(button);
+    });
+    const last = frames[frames.length - 1];
+    const img = $("#shot");
+    img.hidden = false;
+    img.alt = last.label;
+    img.src = "/frames/" + last.file;
+    $("#phone-empty").hidden = true;
+    $("#phone-bar").hidden = true;
+    $("#screen-time").textContent = last.label;
+  } catch (err) {
+    $("#frames-note").textContent = "Кадры сейчас не читаются.";
+  }
+}
+setInterval(pullLog, 2000);
+setInterval(pullFrames, 2000);
+pullLog();
+pullFrames();
+check();
+</script>
+</body>
+</html>
