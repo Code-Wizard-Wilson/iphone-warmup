@@ -3,16 +3,42 @@
 
 import json
 import os
+import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-WARMUP = os.path.join(ROOT, "..", "warmup")
-PMD = "/Library/Frameworks/Python.framework/Versions/3.12/bin/pymobiledevice3"
+HOME = os.path.dirname(ROOT)
+WARMUP = os.path.join(HOME, "warmup")
+SOURCE = os.path.join(HOME, "warmup.swift")
+
+
+def find_pmd():
+    given = os.environ.get("PMD")
+    if given:
+        return given
+    usual = "/Library/Frameworks/Python.framework/Versions/3.12/bin/pymobiledevice3"
+    places = [
+        usual,
+        shutil.which("pymobiledevice3"),
+        os.path.join(os.path.dirname(sys.executable), "pymobiledevice3"),
+        os.path.expanduser("~/.local/bin/pymobiledevice3"),
+        "/opt/homebrew/bin/pymobiledevice3",
+        "/usr/local/bin/pymobiledevice3",
+    ]
+    for place in places:
+        if place and os.access(place, os.X_OK):
+            return place
+    return usual
+
+
+PMD = find_pmd()
 LOG = "/tmp/warmup-ui.log"
 STATE = "/tmp/warmup-panel.json"
 SHOT = "/tmp/phone-screen.png"
@@ -24,9 +50,17 @@ PORT = 8765
 # Both can reboot the phone. Mounting an image is allowed only from
 # the explicit "Подключить управление" action, and only if it is absent.
 
-MODELS = {"iPhone13,3": "iPhone 13 Pro"}
+MODELS = {
+    "iPhone13,2": "iPhone 12",
+    "iPhone13,3": "iPhone 12 Pro",
+    "iPhone14,2": "iPhone 13 Pro",
+    "iPhone14,5": "iPhone 13",
+    "iPhone14,7": "iPhone 14",
+}
 phone_lock = threading.Lock()
 proc = None
+stopped = None
+start_lock = threading.Lock()
 state_lock = threading.Lock()
 
 
@@ -38,6 +72,8 @@ def load_state():
             data = json.load(handle)
     except (OSError, json.JSONDecodeError):
         data = {}
+    if not os.path.exists(SHOT):
+        data["screenAt"] = ""
     data.setdefault("control", False)
     data.setdefault("service", None)
     data.setdefault("ip", "")
@@ -59,6 +95,14 @@ def patch_state(**kwargs):
         data.update(kwargs)
         save_state(data)
         return data
+
+
+def tail_line(text, fallback):
+    # Errors come in a box, its last line is only a border.
+    for line in reversed(text.splitlines()):
+        if any(ch.isalpha() for ch in line):
+            return line.strip(" │|\t")
+    return fallback
 
 
 def running():
@@ -100,20 +144,24 @@ def pmd(args, timeout=25, udid=None):
     env = os.environ.copy()
     if udid:
         env["PYMOBILEDEVICE3_UDID"] = udid
-    child = subprocess.Popen(
-        [PMD, *args],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        env=env,
-        start_new_session=True,
-    )
+    try:
+        child = subprocess.Popen(
+            [PMD, *args],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+            start_new_session=True,
+        )
+    except OSError:
+        return 127, "", f"Не нашёл pymobiledevice3: {PMD}. Поставь его или укажи путь в переменной PMD."
     try:
         out, err = child.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         os.killpg(child.pid, signal.SIGKILL)
         child.communicate()
-        return 124, "", "timeout"
+        return 124, "", f"Телефон не ответил за {timeout} с"
     return child.returncode, out or "", err or ""
 
 
@@ -131,7 +179,7 @@ def list_devices():
     code, out, err = pmd(["usbmux", "list"], timeout=15)
     rows = parse_json(out)
     if not isinstance(rows, list):
-        return [], err.strip() or "usbmux не ответил"
+        return [], tail_line(err, "usbmux не ответил")
     devices = []
     for index, row in enumerate(rows, start=1):
         if not isinstance(row, dict):
@@ -152,7 +200,7 @@ def lockdown_info(udid):
     code, out, err = pmd(["lockdown", "info"], timeout=20, udid=udid)
     data = parse_json(out)
     if not isinstance(data, dict):
-        return None, err.strip() or "lockdown не ответил"
+        return None, tail_line(err, "lockdown не ответил")
     keep = (
         "DeviceName", "ProductType", "ProductVersion", "PasswordProtected",
         "TrustedHostAttached", "HostAttached", "UniqueDeviceID", "DeviceClass",
@@ -164,7 +212,7 @@ def mounted_image(udid):
     code, out, err = pmd(["mounter", "list"], timeout=20, udid=udid)
     rows = parse_json(out)
     if not isinstance(rows, list):
-        return None, err.strip() or "образ не прочитался"
+        return None, tail_line(err, "образ не прочитался")
     for row in rows:
         if isinstance(row, dict) and row.get("IsMounted"):
             return row, ""
@@ -176,7 +224,7 @@ def developer_mode(udid):
     text = (out or "").strip().lower()
     if text in ("true", "false"):
         return text == "true", ""
-    return None, err.strip() or "режим разработчика не прочитался"
+    return None, tail_line(err, "режим разработчика не прочитался")
 
 
 def wifi_facts(udid):
@@ -244,9 +292,9 @@ def status_for(udid):
             "runs": panel.get("runs") or [],
         }
 
-    info, info_err = lockdown_info(picked["udid"])
-    dev, dev_err = developer_mode(picked["udid"])
-    image, image_err = mounted_image(picked["udid"])
+    with ThreadPoolExecutor(3) as pool:
+        checks = [pool.submit(check, picked["udid"]) for check in (lockdown_info, developer_mode, mounted_image)]
+        (info, info_err), (dev, dev_err), (image, image_err) = [check.result() for check in checks]
     trusted = bool(info and (info.get("TrustedHostAttached") or info.get("HostAttached")))
     locked = None
     if info is not None and "PasswordProtected" in info and info["PasswordProtected"] is not None:
@@ -312,8 +360,7 @@ def shoot(udid):
         phone_lock.release()
     if code != 0 or not os.path.exists(SHOT):
         patch_state(service=False)
-        tail = (err or out).strip().splitlines()
-        return {"ok": False, "error": tail[-1] if tail else "Снимок не вышел"}
+        return {"ok": False, "error": tail_line(err or out, "Снимок не вышел")}
     stamp = clock()
     patch_state(service=True, control=True, screenAt=stamp)
     return {"ok": True, "screenAt": stamp}
@@ -329,8 +376,7 @@ def press_home(udid):
     finally:
         phone_lock.release()
     if code != 0:
-        tail = (err or out).strip().splitlines()
-        return {"ok": False, "error": tail[-1] if tail else "Home не нажался"}
+        return {"ok": False, "error": tail_line(err or out, "Home не нажался")}
     patch_state(service=True, control=True)
     return {"ok": True, "message": "Home нажат"}
 
@@ -348,15 +394,13 @@ def connect(udid):
         if image is None:
             code, out, err = pmd(["mounter", "auto-mount"], timeout=120, udid=udid)
             if code != 0:
-                tail = (err or out).strip().splitlines()
-                return {"ok": False, "error": tail[-1] if tail else "Образ не встал"}
+                return {"ok": False, "error": tail_line(err or out, "Образ не встал")}
         code, out, err = pmd(["developer", "dvt", "screenshot", SHOT], timeout=50, udid=udid)
     finally:
         phone_lock.release()
     if code != 0 or not os.path.exists(SHOT):
         patch_state(control=False, service=False)
-        tail = (err or out).strip().splitlines()
-        return {"ok": False, "error": tail[-1] if tail else "Служба не ответила"}
+        return {"ok": False, "error": tail_line(err or out, "Служба не ответила")}
     stamp = clock()
     patch_state(control=True, service=True, screenAt=stamp)
     return {"ok": True, "message": "Управление подключено", "screenAt": stamp}
@@ -425,6 +469,54 @@ def remember_run(args, query):
     return rec["id"]
 
 
+def close_old_runs():
+    """A run left as "идёт" by a previous server has nobody to finish it."""
+    with state_lock:
+        data = load_state()
+        for rec in data["runs"]:
+            if rec.get("state") == "идёт":
+                rec["state"] = "прервано"
+        save_state(data)
+
+
+def build():
+    """Compile warmup.swift when the binary is missing or older. Returns an error or ""."""
+    if os.path.exists(WARMUP) and os.path.getmtime(WARMUP) >= os.path.getmtime(SOURCE):
+        return ""
+    cmd = ["swiftc", "-O", "-o", WARMUP, SOURCE]
+    try:
+        done = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    except FileNotFoundError:
+        return "Нет swiftc. Поставь Xcode Command Line Tools: xcode-select --install"
+    except subprocess.TimeoutExpired:
+        return "warmup.swift собирался дольше пяти минут"
+    if done.returncode != 0:
+        errors = [line for line in done.stderr.splitlines() if "error:" in line]
+        return "warmup.swift не собрался: " + (errors[0] if errors else tail_line(done.stderr, "нет причины"))
+    return ""
+
+
+def stop_warmup():
+    global stopped
+    if not running():
+        return {"ok": False, "error": "Сейчас ничего не идёт"}
+    stopped = proc
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+    return {"ok": True, "message": "Прогрев остановлен"}
+
+
+def whole(value, default):
+    try:
+        return min(200, max(0, int(value)))
+    except (TypeError, ValueError):
+        return default
+
+
 def finish_run(rec_id, state, result):
     with state_lock:
         data = load_state()
@@ -443,6 +535,9 @@ def watch_run(child, rec_id):
         with open(LOG, encoding="utf-8", errors="replace") as handle:
             text = handle.read()[-800:]
     lines = [line for line in text.splitlines() if line.strip()]
+    if stopped is child:
+        finish_run(rec_id, "остановлено", "")
+        return
     finish_run(rec_id, "готово" if child.returncode == 0 else "ошибка", lines[-1] if lines else "")
 
 
@@ -490,7 +585,18 @@ class Handler(BaseHTTPRequestHandler):
         values = query.get("udid") or []
         return values[0] if values else ""
 
+    def from_this_page(self):
+        """Other sites open in the browser must not reach the phone."""
+        hosts = (f"127.0.0.1:{PORT}", f"localhost:{PORT}")
+        origin = self.headers.get("Origin")
+        if self.headers.get("Host") in hosts and (origin is None or origin in [f"http://{h}" for h in hosts]):
+            return True
+        self.send_error(403)
+        return False
+
     def do_GET(self):
+        if not self.from_this_page():
+            return
         path = urlparse(self.path).path
         if path == "/api/devices":
             devices, err = list_devices()
@@ -528,7 +634,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(404)
 
     def do_POST(self):
-        global proc
+        if not self.from_this_page():
+            return
         path = urlparse(self.path).path
         body = self.read_body()
         udid = self.udid_of(body)
@@ -550,7 +657,10 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/diagnostics":
             result = save_diagnostics(udid)
         elif path == "/start":
-            result = self.start_warmup(body)
+            with start_lock:
+                result = self.start_warmup(body)
+        elif path == "/stop":
+            result = stop_warmup()
         else:
             self.send_error(404)
             return
@@ -560,23 +670,62 @@ class Handler(BaseHTTPRequestHandler):
         global proc
         if running():
             return {"ok": False, "error": "Уже идёт"}
-        query = str(body.get("query") or "нейросети")
+        error = build()
+        if error:
+            return {"ok": False, "error": error}
+        query = str(body.get("query") or "").strip() or "нейросети"
         cmd = [WARMUP]
         if body.get("mode") == "exact":
-            cmd += [
-                "--feed", str(int(body.get("feed") or 0)),
-                "--reels", str(int(body.get("reels") or 0)),
-                "--search", str(int(body.get("search") or 0)),
-            ]
+            counts = [whole(body.get(name), 0) for name in ("feed", "reels", "search")]
+            if not any(counts):
+                return {"ok": False, "error": "Везде ноль, смотреть нечего"}
+            cmd += ["--feed", str(counts[0]), "--reels", str(counts[1]), "--search", str(counts[2])]
         else:
-            cmd += ["--upto", str(max(1, int(body.get("upto") or 5)))]
+            cmd += ["--upto", str(max(1, whole(body.get("upto"), 5)))]
         cmd += ["--query", query]
-        log = open(LOG, "w", encoding="utf-8")
-        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=os.path.dirname(WARMUP))
-        rec_id = remember_run(cmd, query)
+        shown = list(cmd)
+        udid = self.udid_of(body)
+        if udid:
+            cmd += ["--udid", udid]
+        if not acquire():
+            return {"ok": False, "error": "Телефон занят другой проверкой."}
+        try:
+            with open(LOG, "w", encoding="utf-8") as log:
+                proc = subprocess.Popen(
+                    cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                    cwd=HOME, env={**os.environ, "PMD": PMD},
+                )
+        except OSError as exc:
+            return {"ok": False, "error": f"Не запустился {WARMUP}: {exc.strerror}"}
+        finally:
+            phone_lock.release()
+        rec_id = remember_run(shown, query)
         threading.Thread(target=watch_run, args=(proc, rec_id), daemon=True).start()
         return {"ok": True}
 
 
+def main():
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    except OSError as exc:
+        sys.exit(f"Порт {PORT} не открылся: {exc.strerror}. Возможно, страница уже запущена.")
+    close_old_runs()
+    if not os.access(PMD, os.X_OK):
+        print(f"Не нашёл pymobiledevice3: {PMD}. Поставь его или укажи путь в переменной PMD.")
+    print("Собираю warmup.swift, если он менялся.", flush=True)
+    error = build()
+    if error:
+        print(error)
+    print(f"Страница: http://127.0.0.1:{PORT}/", flush=True)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if running():
+            stop_warmup()
+
+
 if __name__ == "__main__":
-    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    main()

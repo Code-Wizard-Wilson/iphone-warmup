@@ -156,7 +156,7 @@
   .check.ok span { color: var(--ok); }
   .check.bad span { color: var(--bad); }
   .note { color: var(--muted); font-size: 13px; margin: 12px 0; }
-  #flash { min-height: 1.2em; color: var(--gold); font-size: 13px; }
+  #flash { min-height: 1.5em; margin: -8px 0 12px; color: var(--gold); font-size: 13px; }
   .runs { margin-top: 8px; }
   .run { padding: 8px 0; border-top: 1px solid rgba(42, 32, 20, 0.08); }
   .run b { font-weight: 600; }
@@ -167,6 +167,7 @@
     width: 100%; background: #fff; color: var(--text);
     border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; font: inherit;
   }
+  input[type="radio"] { width: auto; margin: 0 6px 0 0; }
   textarea { min-height: 88px; resize: vertical; }
   .choices { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
   .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
@@ -180,7 +181,7 @@
     background: #f7f4ee; border-radius: 12px; padding: 12px; color: #2a261f;
     font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace;
   }
-  .hidden { display: none; }
+  .hidden { display: none !important; }
   .wide-shot { width: min(420px, 100%); border-radius: 28px; border: 1px solid var(--line); background: #111; }
   .strip { display: flex; gap: 8px; overflow-x: auto; padding: 4px 0 8px; }
   .strip button {
@@ -226,6 +227,7 @@
   <main>
     <p class="kicker">РАБОЧЕЕ ПРОСТРАНСТВО</p>
     <h1 id="title">Экран и связь</h1>
+    <div id="flash" role="status"></div>
 
     <section class="view" id="view-browser">
       <div class="card">
@@ -279,7 +281,6 @@
           <h2 style="margin-top:18px">Последние запуски</h2>
           <div class="meta" id="build">Результат запуска и версия кода</div>
           <div class="runs" id="runs"></div>
-          <div id="flash"></div>
         </div>
       </div>
     </section>
@@ -315,8 +316,9 @@
             <label class="field"><span>Рилсы</span><input id="reels" type="number" min="0" value="5"></label>
             <label class="field"><span>Поиск</span><input id="search" type="number" min="0" value="4"></label>
           </div>
-          <label class="field"><span>Слова поиска</span><input id="query" type="text" value="нейросети"></label>
+          <label class="field"><span>Слова поиска, русскими буквами</span><input id="query" type="text" value="нейросети"></label>
           <button class="go" id="go" type="submit">Запустить</button>
+          <div class="tools"><button type="button" id="stop" disabled>Остановить</button></div>
         </form>
         <pre id="log">Ждёт.</pre>
       </div>
@@ -371,6 +373,7 @@
 </div>
 <script>
 const $ = (id) => document.querySelector(id);
+const esc = (text) => String(text == null ? "" : text).replace(/[&<>"']/g, (ch) => "&#" + ch.charCodeAt(0) + ";");
 let selected = "";
 let status = null;
 let mode = "phone";
@@ -436,36 +439,40 @@ function paintDevices(devices) {
     box.innerHTML = "<p class='note'>На кабеле пусто.</p>";
     return;
   }
-  if (!selected) selected = devices[0].udid;
+  if (!devices.some((device) => device.udid === selected)) selected = devices[0].udid;
   devices.forEach((device) => {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "device" + (device.udid === selected ? " on" : "");
     const ready = status && status.device && status.device.udid === device.udid && status.control && (status.rows || []).every((item) => item.state === "ok");
     const mark = ready ? "Готов" : "На кабеле";
-    button.innerHTML = "<div class='num'>" + device.index + "</div><div><b>" + device.name + "</b><small class='dot'>● " + mark + " · " + device.model + "</small></div>";
+    button.innerHTML = "<div class='num'>" + device.index + "</div><div><b>" + esc(device.name) + "</b><small class='dot'>● " + mark + " · " + esc(device.model) + "</small></div>";
     button.addEventListener("click", () => { selected = device.udid; check(); });
     box.appendChild(button);
   });
 }
 
+let paintedShot = null;
 function paintShot() {
   const has = status && status.screenAt;
+  const device = status && status.device;
+  $("#phone-name").textContent = device ? device.name : "iPhone";
+  $("#screen-title").textContent = "Экран · " + (device ? device.name : "нет телефона");
+  // A status check must not put an old screenshot over a newer frame.
+  if (paintedShot === (has || "")) return;
+  paintedShot = has || "";
   const url = "/screen.png?t=" + encodeURIComponent(status ? status.screenAt : "");
   ["#shot", "#shot-2"].forEach((id) => {
     const img = $(id);
     if (!has) { img.hidden = true; return; }
     img.hidden = false;
     img.alt = "Экран iPhone";
-    if (!img.getAttribute("src") || !img.src.includes(encodeURIComponent(status.screenAt))) img.src = url;
+    img.src = url;
   });
   $("#phone-empty").hidden = !!has;
   $("#phone-bar").hidden = !!has;
   $("#watch-empty").hidden = !!has;
   $("#screen-time").textContent = "Обновлено " + (status && status.screenAt ? status.screenAt : "—");
-  const device = status && status.device;
-  $("#phone-name").textContent = device ? device.name : "iPhone";
-  $("#screen-title").textContent = "Экран · " + (device ? device.name : "нет телефона");
 }
 
 function paintStatus() {
@@ -484,12 +491,12 @@ function paintStatus() {
   $("#ip-line").textContent = status.ip || "";
   const runs = status.runs || [];
   $("#runs").innerHTML = runs.length ? runs.map((run) =>
-    "<div class='run'><b>" + run.at + " · " + run.state + "</b><br><span>" + (run.args || "") + "</span>" +
-    (run.result ? "<br><span>" + run.result + "</span>" : "") + "</div>"
+    "<div class='run'><b>" + run.at + " · " + run.state + "</b><br><span>" + esc(run.args) + "</span>" +
+    (run.result ? "<br><span>" + esc(run.result) + "</span>" : "") + "</div>"
   ).join("") : "<p class='note'>Запусков ещё не было.</p>";
   const device = status.device;
   const overview = device
-    ? "<h2>" + device.name + "</h2><p class='note'>" + device.model + " · iOS " + device.version + " · " + device.connection + "</p><p class='note'>" + status.note + "</p>"
+    ? "<h2>" + esc(device.name) + "</h2><p class='note'>" + esc(device.model) + " · iOS " + device.version + " · " + device.connection + "</p><p class='note'>" + status.note + "</p>"
     : "<h2>Телефона нет</h2><p class='note'>Подключи iPhone кабелем.</p>";
   $("#overview").innerHTML = overview + "<div>" + rows.map((item) => item.title + ": " + item.label).join("<br>") + "</div>";
   const needs = rows.filter((item) => item.state !== "ok");
@@ -502,8 +509,8 @@ function paintStatus() {
 
 function flash(text) { $("#flash").textContent = text || ""; }
 
-async function post(url) {
-  flash("Секунду, жму кнопку на телефоне.");
+async function post(url, wait) {
+  flash(wait || "Секунду, жму кнопку на телефоне.");
   try {
     const res = await fetch(url, {
       method: "POST",
@@ -555,7 +562,7 @@ $("#save").addEventListener("click", async () => {
 $("#save-2").addEventListener("click", () => $("#save").click());
 
 const savedWords = localStorage.getItem("warmup-words");
-if (savedWords) $("#words").value = savedWords;
+if (savedWords) { $("#words").value = savedWords; $("#query").value = savedWords; }
 $("#words").addEventListener("input", () => localStorage.setItem("warmup-words", $("#words").value));
 $("#use-words").addEventListener("click", () => {
   $("#query").value = $("#words").value.trim() || "нейросети";
@@ -574,18 +581,37 @@ function syncMode() {
 form.addEventListener("change", syncMode);
 syncMode();
 
+let wasRunning = false;
 async function pullLog() {
-  const res = await fetch("/log");
-  const data = await res.json();
+  let data;
+  try {
+    data = await (await fetch("/log")).json();
+  } catch (err) {
+    $("#go").disabled = true;
+    $("#stop").disabled = true;
+    $("#go").textContent = "Сервер не отвечает";
+    return;
+  }
   const text = data.text || "Ждёт.";
   $("#log").textContent = text;
   $("#log-2").textContent = text;
   $("#go").disabled = data.running;
+  $("#stop").disabled = !data.running;
   $("#go").textContent = data.running ? "Идёт" : "Запустить";
+  const finished = wasRunning && !data.running;
+  wasRunning = data.running;
+  if (finished) check();
 }
+$("#stop").addEventListener("click", async () => {
+  $("#stop").disabled = true;
+  await post("/stop", "Останавливаю.");
+  wasRunning = false;
+  pullLog();
+});
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   $("#go").disabled = true;
+  flash("Запускаю.");
   const body = {
     mode: form.mode.value,
     upto: Number($("#upto").value),
@@ -595,15 +621,21 @@ form.addEventListener("submit", async (event) => {
     query: $("#query").value,
     udid: udid()
   };
-  const res = await fetch("/start", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body)
-  });
-  const data = await res.json();
-  if (!res.ok) $("#log").textContent = data.error || "Не запустилось";
-  pullLog();
-  check();
+  let problem = "";
+  try {
+    const res = await fetch("/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    const data = await res.json();
+    if (!res.ok) problem = data.error || "Не запустилось";
+  } catch (err) {
+    problem = "Сервер не отвечает. Проверь, что web/server.py запущен.";
+  }
+  await pullLog();
+  if (!problem) await check();
+  flash(problem);
 });
 let frameSig = "";
 async function pullFrames() {
@@ -627,7 +659,7 @@ async function pullFrames() {
     frames.forEach((frame) => {
       const button = document.createElement("button");
       button.type = "button";
-      button.innerHTML = "<img alt='" + frame.label + "' src='/frames/" + frame.file + "'><small>" + frame.label + "</small>";
+      button.innerHTML = "<img alt='" + esc(frame.label) + "' src='/frames/" + frame.file + "'><small>" + esc(frame.label) + "</small>";
       button.addEventListener("click", () => {
         const img = $("#shot");
         img.hidden = false;
