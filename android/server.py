@@ -115,6 +115,9 @@ class Tunnel:
         self.wanted = False
         self.address = None
         self.problem = ""
+        self.ready = False    # cloudflared gives the address before anyone can come in by it
+        self.since = 0        # when it began to connect
+        self.visited = None   # when the screen was last opened through the tunnel
 
     def command(self):
         own = self.config.get("tunnel_command")
@@ -139,6 +142,7 @@ class Tunnel:
             words = self.command()
             self.wanted = True
             self.problem = ""
+            self.visited = None
             threading.Thread(target=self._keep, args=(words,), daemon=True).start()
 
     def _keep(self, words):
@@ -157,16 +161,21 @@ class Tunnel:
             if not self.wanted:
                 process.terminate()
             self.address = self.config.get("public_url")
+            self.ready, self.since = False, time.time()
             for line in process.stdout:
                 line = line.decode("utf-8", "replace").strip()
                 output.append(line)
                 seen = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", line)
                 if seen and "api.trycloudflare.com" not in line and not self.config.get("public_url"):
                     self.address = seen[0]
-                    self.problem = ""
-                    print("Из интернета: %s/#key=%s" % (self.address, KEEPER.door.key), flush=True)
+                if "Registered tunnel connection" in line:
+                    self.ready, self.problem = True, ""
+                    if self.address:
+                        print("Из интернета: %s/#key=%s" % (self.address, KEEPER.door.key), flush=True)
+                elif self.ready and ("Unregistered tunnel connection" in line or "Lost connection with the edge" in line):
+                    self.ready, self.since = False, time.time()
             process.wait()
-            self.address = None
+            self.address, self.ready = None, False
             if not self.wanted:
                 return
             fails = 0 if time.time() - began > 60 else fails + 1
@@ -178,15 +187,21 @@ class Tunnel:
             time.sleep(min(30, 2 ** fails))
 
     def close(self):
-        self.wanted = False
+        self.wanted = self.ready = False
         self.address = None
         self.problem = ""
         if self.process and self.process.poll() is None:
             self.process.terminate()
 
     def about(self):
-        return {"open": self.wanted, "address": self.address, "problem": self.problem,
-                "mail": self.config.get("mail") or [], "own": bool(self.config.get("tunnel_command"))}
+        own = bool(self.config.get("tunnel_command"))
+        problem = self.problem
+        # What another program says about its connection is unknown, so only cloudflared is judged.
+        if self.wanted and self.address and not own and not self.ready and not problem and time.time() - self.since > 40:
+            problem = ("Cloudflare не отвечает, пробую дальше. Похоже, сеть не пускает порт 7844: "
+                       "выключи VPN на компьютере или попробуй другую сеть, например раздай интернет с телефона")
+        return {"open": self.wanted, "address": self.address, "problem": problem,
+                "ready": self.ready or own, "visited": self.visited, "mail": self.config.get("mail") or [], "own": own}
 
 
 class Job:
@@ -642,6 +657,10 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return bool(cookie) and KEEPER.door.knows(cookie.value)
 
+    def from_far(self):
+        """Tunnels tell whom they speak for, a browser on this computer does not."""
+        return any(self.headers.get(name) for name in ("Cf-Connecting-Ip", "X-Forwarded-For", "X-Forwarded-Host"))
+
     def from_here(self):
         """Requests that change something must come from our own page."""
         origin = urlparse(self.headers.get("Origin", "")).netloc.lower()
@@ -660,6 +679,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/state":
             self.answer(200, KEEPER.state())
         elif path == "/api/screen":
+            if self.from_far():
+                KEEPER.tunnel.visited = time.time()
             self.watch()
         else:
             self.answer(404, {"error": "Нет такой страницы"})

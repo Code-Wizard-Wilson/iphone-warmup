@@ -220,6 +220,7 @@
       <p>Ссылка откроет этот телефон с любого устройства. Компьютер должен быть включён.</p>
       <div id="tunnel-on" hidden>
         <p id="link"></p>
+        <p class="soft" id="visited"></p>
         <div class="row"><button class="main" id="copy">Скопировать ссылку</button><button id="tunnel-close">Закрыть доступ</button></div>
       </div>
       <form id="tunnel-off">
@@ -357,14 +358,17 @@ function render() {
 
   const tunnel = state.tunnel;
   $('tunnel-on').hidden = !tunnel.open; $('tunnel-off').hidden = tunnel.open;
-  $('link').textContent = tunnel.address ? tunnel.address + '/#key=' + state.local_key
+  $('link').textContent = tunnel.address && !tunnel.ready ? 'Адрес получен, соединяюсь с Cloudflare'
+    : tunnel.address ? tunnel.address + '/#key=' + state.local_key
     : tunnel.own && tunnel.open ? 'Туннель запущен своей командой. Адрес впиши в config.json, поле public_url' : 'Получаю адрес, это несколько секунд';
-  $('copy').disabled = !tunnel.address;
+  $('copy').disabled = !tunnel.address || !tunnel.ready;
+  $('visited').textContent = tunnel.visited ? 'Экран по этой ссылке открывали ' + when(tunnel.visited, true) : 'По этой ссылке экран ещё не открывали';
+  $('visited').hidden = !tunnel.address || !tunnel.ready;
   $('tunnel-problem').hidden = !tunnel.problem; $('tunnel-problem').textContent = tunnel.problem;
 }
-function when(moment) {
+function when(moment, past) {
   const date = new Date(moment * 1000), left = moment - Date.now() / 1000;
-  if (left < 60) return 'сейчас начнётся';
+  if (!past && left < 60) return 'сейчас начнётся';
   return (date.toDateString() === new Date().toDateString() ? 'в ' : date.toLocaleDateString('ru', { day: 'numeric', month: 'long' }) + ' в ') + date.toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
 }
 function choose(done) { if (done.serial) { serial = done.serial; localStorage.setItem('phone', serial); } flash(done.text); }
