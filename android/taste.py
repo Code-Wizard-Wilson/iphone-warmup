@@ -184,13 +184,14 @@ class Diary:
             return taste
 
     def today(self):
-        days = self.record["days"]
-        date = time.strftime("%Y-%m-%d")
-        if date not in days:
-            days[date] = {"liked": 0, "seen": 0, "authors": {}}
-            for old in sorted(days)[:-60]:
-                del days[old]
-        return days[date]
+        with self.lock:
+            days = self.record["days"]
+            date = time.strftime("%Y-%m-%d")
+            if date not in days:
+                days[date] = {"liked": 0, "seen": 0, "authors": {}}
+                for old in sorted(days)[:-60]:
+                    del days[old]
+            return days[date]
 
     def seen_before(self, key):
         """Whether this post was already dealt with. Remembers it either way."""

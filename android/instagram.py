@@ -28,6 +28,10 @@ class Limited(Problem):
     """Instagram itself asked to stop."""
 
 
+class NeedsPerson(Problem):
+    """Waiting will not help, only the owner can."""
+
+
 class Post:
     """What is known about the post on the screen."""
 
@@ -93,9 +97,9 @@ class Run:
                               % (limit.text or limit.desc)[:120])
             check = next((node for word, node in said if any(one in word for one in WORDS["check"])), None)
             if check and package == PACKAGE and not self.find(nodes, "like") and not self.find(nodes, "feed"):
-                raise Limited("Instagram просит проверку: «%s». Пройди её сам на телефоне" % (check.text or check.desc)[:120])
+                raise NeedsPerson("Instagram просит проверку: «%s». Пройди её сам на телефоне" % (check.text or check.desc)[:120])
             if package == PACKAGE and words & set(WORDS["login"]):
-                raise Problem("В Instagram не выполнен вход. Войди на телефоне и запусти ещё раз")
+                raise NeedsPerson("В Instagram не выполнен вход. Войди на телефоне и запусти ещё раз")
             refuse = next((node for word, node in said if word in WORDS["refuse"]), None)
             if refuse and (package != PACKAGE or not self.find(nodes, "like")):
                 self.log("закрываю окно: «%s»" % (refuse.text or refuse.desc))
@@ -424,6 +428,9 @@ class Run:
         # A reel left open keeps playing, so the run ends on the feed.
         self.tab("feed")
         self.log("ушёл на ленту")
+        if self.plan.get("leave"):
+            # Between the runs of the persistent mode nothing plays, and the screen can go dark.
+            self.phone.key("HOME")
         return whole
 
     def by_numbers(self):
@@ -539,7 +546,7 @@ class Hands:
             found = ""
         activity = next((line.strip() for line in reversed(found.splitlines()) if line.strip().startswith(package + "/")), None)
         if not activity:
-            raise Problem("Instagram не установлен на этом телефоне")
+            raise NeedsPerson("Instagram не установлен на этом телефоне")
         self.shell("am", "start", "-n", activity)
 
     def close(self, package):

@@ -6,6 +6,7 @@ Only the standard library. Everything except the empty page needs the key.
 
 import argparse
 import base64
+import functools
 import hashlib
 import hmac
 import json
@@ -28,6 +29,7 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+import steady
 from instagram import Hands, Run, Stopped
 from phone import HERE, QUIET, Adb, Mirror, Problem, Reader, explain, find_adb, place
 from taste import Memory, phrases, topic_words
@@ -190,8 +192,10 @@ class Tunnel:
 class Job:
     """A run on one phone, with its log."""
 
-    def __init__(self, adb, serial, plan, diary):
-        self.lines = deque(maxlen=500)
+    def __init__(self, adb, serial, plan, diary, lines=None, after=None):
+        """lines is the log to go on with, after is called with the job when its run is over."""
+        self.lines = deque(maxlen=500) if lines is None else lines
+        self.problem, self.after = None, after
         self.stop = threading.Event()
         self.state = "running"
         self.result = ""
@@ -222,7 +226,7 @@ class Job:
             self.log("СТОП: остановлено с этой страницы")
         except Problem as problem:
             self.run.total("прервано")
-            result = str(problem)
+            result, self.problem = str(problem), problem
             self.log("СТОП: " + result)
         except Exception as problem:  # a bug here must not look like a run that goes on for ever
             traceback.print_exc()
@@ -231,6 +235,8 @@ class Job:
         self.reader.close()
         try:
             self.diary.finish(self.run.counts, self.run.liked)
+            if self.after:
+                self.after(state, result, self.problem)
             self.diary.memory.save()
         except OSError as problem:
             self.log("память не сохранилась: %s" % problem)
@@ -252,6 +258,8 @@ class Keeper:
         self.mirrors, self.jobs = {}, {}
         self.memory = Memory(MEMORY)
         self.names = {}
+        self.called = {}  # when a lost phone was last called over Wi-Fi
+        self.closing = threading.Event()
         self.sockets = set()
         self.phones, self.phones_at, self.phones_problem = [], 0, ""
 
@@ -284,8 +292,10 @@ class Keeper:
         phones = []
         for phone in self.devices():
             job = self.jobs.get(phone["serial"])
-            phones.append(dict(phone, job=job.about() if job else None, memory=self.remembered(phone)))
+            phones.append(dict(phone, job=job.about() if job else None, **self.remembered(phone)))
+        here = {self.names.get(phone["serial"]) for phone in phones if phone["state"] == "device"}
         return {"phones": phones, "problem": self.phones_problem, "tunnel": self.tunnel.about(),
+                "missing": sum(name not in here for name in self.lasting()),
                 "local_key": self.door.key}
 
     def diary(self, serial):
@@ -294,14 +304,21 @@ class Keeper:
         return self.memory.diary(self.names[serial])
 
     def remembered(self, phone):
-        if phone["state"] != "device":
-            return None
-        try:
-            return self.diary(phone["serial"]).about()
-        except Problem:
-            return None
+        if phone["state"] == "device":
+            try:
+                diary = self.diary(phone["serial"])
+                return {"memory": diary.about(), "steady": steady.about(diary.record.get("steady"))}
+            except Problem:
+                pass
+        return {"memory": None, "steady": None}
 
-    def begin(self, serial, body):
+    def lasting(self):
+        """Phones in the persistent mode, connected or not."""
+        with self.memory.lock:
+            return {name: record["steady"] for name, record in self.memory.phones.items()
+                    if (record.get("steady") or {}).get("on")}
+
+    def plan(self, body):
         def count(name, most, least=0):
             value = body.get(name, 0)
             if isinstance(value, bool) or not isinstance(value, int) or not least <= value <= most:
@@ -314,20 +331,100 @@ class Keeper:
                 "day_likes": count("day_likes", 200) if "day_likes" in body else 200,
                 "queries": phrases(query), "topic": topic, "skip": topic_words(str(body.get("skip") or "")[:300]),
                 "by_topic": body.get("likes") != "third" and bool(topic), "need_vpn": bool(body.get("need_vpn"))}
+        if body.get("steady") and not plan["minutes"]:
+            raise Problem("Впиши, сколько минут длится один заход")
         if plan["minutes"] and not topic:
             raise Problem("Впиши тему или слова поиска, иначе решать не по чему")
         if not plan["minutes"] + plan["feed"] + plan["reels"] + plan["search"]:
             raise Problem("Все числа по нулям, смотреть нечего")
         if plan["search"] and not plan["queries"]:
             raise Problem("Впиши слова поиска или поставь поиску ноль")
+        if not body.get("steady"):
+            return plan, None
+        return plan, steady.new(plan, count("pause", 1440), steady.clock(body.get("since")), steady.clock(body.get("until")))
+
+    def begin(self, serial, body):
+        plan, lasting = self.plan(body)
         diary = self.diary(serial)
+        if (diary.record.get("steady") or {}).get("on"):
+            raise Problem("Включён постоянный режим. Сначала останови его")
+        if not lasting:
+            self.launch(serial, plan, diary)
+            return
+        if self.busy(diary):
+            raise Problem("На этом телефоне прогон уже идёт")
+        with self.memory.lock:
+            lasting["address"] = serial if ":" in serial else None
+            diary.record["steady"] = lasting
+        self.memory.save()
+        self.go_on()
+
+    def busy(self, diary):
+        return any(job.state == "running" and job.diary.record is diary.record for job in list(self.jobs.values()))
+
+    def launch(self, serial, plan, diary, lasting=None):
         with self.lock:
             job = self.jobs.get(serial)
             if job and job.state == "running":
                 raise Problem("На этом телефоне прогон уже идёт")
-            if any(one.state == "running" and one.diary.record is diary.record for one in self.jobs.values()):
+            if self.busy(diary):
                 raise Problem("Этот телефон подключён и кабелем, и по Wi-Fi. На другом подключении прогон уже идёт")
-            self.jobs[serial] = Job(self.adb, serial, plan, diary)
+            if not lasting:
+                self.jobs[serial] = Job(self.adb, serial, plan, diary)
+                return
+            lines = job.lines if job and job.after else deque(maxlen=500)
+            lines.append(time.strftime("%d.%m, постоянный режим, заход ") + str(lasting["rounds"] + 1))
+            self.jobs[serial] = Job(self.adb, serial, plan, diary, lines, functools.partial(steady.after, lasting))
+
+    def end(self, serial):
+        """Stops the run and the persistent mode."""
+        lasting = self.diary(serial).record.get("steady")
+        if lasting:
+            lasting.update(on=False, note="")
+            self.memory.save()
+        job = self.jobs.get(serial)
+        if job:
+            job.stop.set()
+
+    def go_on(self):
+        """Starts the next run of the persistent mode on every phone whose time has come."""
+        lasting = self.lasting()
+        if not lasting:
+            return
+        for phone in self.devices():
+            if phone["state"] != "device":
+                continue
+            try:
+                diary = self.diary(phone["serial"])
+            except Problem:
+                continue
+            mode = lasting.pop(self.names[phone["serial"]], None)
+            if not mode or time.time() < mode["next"] or self.busy(diary):
+                continue
+            # The time may have come while this program was closed or the phone was away.
+            mode["next"] = steady.opening(time.time(), mode["since"], mode["until"])
+            if time.time() >= mode["next"]:
+                try:
+                    self.launch(phone["serial"], mode["plan"], diary, mode)
+                except Problem:
+                    pass  # another thread was first
+        for name, mode in lasting.items():
+            # adb forgets a phone on Wi-Fi when the connection breaks.
+            if mode.get("address") and time.time() - self.called.get(name, 0) > 60:
+                self.called[name] = time.time()
+                try:
+                    self.connect(mode["address"])
+                except Problem:
+                    pass
+
+    def watch(self):
+        while not self.closing.wait(3):
+            try:
+                self.go_on()
+            except Problem:
+                pass
+            except Exception:
+                traceback.print_exc()
 
     def unplug(self, serial):
         """From the cable to Wi-Fi."""
@@ -368,6 +465,7 @@ class Keeper:
         return {"package": package, "nodes": [vars(node) for node in nodes]}
 
     def close(self):
+        self.closing.set()
         self.tunnel.close()
         for job in list(self.jobs.values()):
             job.stop.set()
@@ -637,9 +735,7 @@ class Handler(BaseHTTPRequestHandler):
             KEEPER.begin(serial, body)
             return {}
         if path == "/api/stop":
-            job = KEEPER.jobs.get(serial)
-            if job:
-                job.stop.set()
+            KEEPER.end(serial)
             return {}
         if path == "/api/forget":
             job = KEEPER.jobs.get(serial)
@@ -782,6 +878,9 @@ def main():
     stay_awake()
     link = "http://127.0.0.1:%d/#key=%s" % (port, KEEPER.door.key)
     print("Страница: %s\nВ ссылке ключ от телефона. Не давай её никому.\nОстановить: Ctrl+C" % link, flush=True)
+    if KEEPER.lasting():
+        print("Включён постоянный режим: прогрев продолжится сам. Остановить его можно на странице", flush=True)
+    threading.Thread(target=KEEPER.watch, daemon=True).start()
     if not given.no_browser:
         webbrowser.open(link)
     signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())

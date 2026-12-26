@@ -28,7 +28,7 @@
   button, select { min-height: 40px; padding: 0 14px; border: 1px solid var(--line); border-radius: 10px; background: #fff; cursor: pointer; }
   button:disabled { opacity: 0.45; cursor: default; }
   button.main { background: var(--gold); border-color: var(--gold); color: #fff; }
-  input[type=text], input[type=number], input[type=password] { width: 100%; height: 40px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+  input[type=text], input[type=number], input[type=time], input[type=password] { width: 100%; height: 40px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
   input, select { font-size: 16px; }
   :focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
   label { display: block; margin: 0 0 10px; }
@@ -58,6 +58,7 @@
   .tabs button { flex: 1; padding: 0 6px; background: transparent; color: var(--muted); }
   .tabs button[aria-selected=true] { background: #fff; color: var(--text); border-color: var(--gold); }
   #flash { position: sticky; top: 8px; z-index: 5; margin-bottom: 12px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+  #memory { margin-top: 22px; }
   .phone { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
   .phone b { display: block; font-weight: 600; }
   pre { margin: 12px 0 0; padding: 12px; max-height: 340px; overflow: auto; border-radius: 10px; background: #f3eee3; font: 12px/1.6 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -145,10 +146,19 @@
       <h2>Прогрев Instagram</h2>
       <form id="run">
         <label class="tick"><input type="radio" name="mode" value="auto" checked> Сам решает, по времени</label>
+        <label class="tick"><input type="radio" name="mode" value="steady"> Постоянно, заходами с паузами</label>
         <label class="tick"><input type="radio" name="mode" value="upto"> Случайно, до числа</label>
         <label class="tick"><input type="radio" name="mode" value="exact"> Свои числа</label>
-        <label data-mode="auto" style="margin-top: 8px"><span>Сколько минут</span><input type="number" id="minutes" min="1" max="120" value="10"></label>
-        <div class="row" data-mode="numbers" style="margin-top: 8px" hidden>
+        <div class="row" data-mode="auto steady" style="margin-top: 8px">
+          <label><span id="minutes-name">Сколько минут</span><input type="number" id="minutes" min="1" max="120" value="10"></label>
+          <label data-mode="steady" hidden><span>Пауза, минут</span><input type="number" id="pause" min="0" max="1440" value="60"></label>
+        </div>
+        <div class="row" data-mode="steady" hidden>
+          <label><span>С какого часа</span><input type="time" id="since" value="10:00"></label>
+          <label><span>До какого</span><input type="time" id="until" value="22:00"></label>
+        </div>
+        <p class="soft" data-mode="steady" hidden>Идёт, пока не остановишь, и продолжается после перезапуска программы. Одинаковые часы значат круглые сутки.</p>
+        <div class="row" data-mode="upto exact" style="margin-top: 8px" hidden>
           <label><span>Лента</span><input type="number" id="feed" min="0" max="100" value="5"></label>
           <label><span>Рилсы</span><input type="number" id="reels" min="0" max="100" value="5"></label>
           <label><span>Поиск</span><input type="number" id="search" min="0" max="100" value="5"></label>
@@ -159,7 +169,7 @@
         <label style="margin-top: 8px"><span>Слова темы. Пусто: берутся слова поиска</span><input type="text" id="topic" maxlength="300"></label>
         <label><span>Не лайкать, если есть слова. Необязательно</span><input type="text" id="skip" maxlength="300"></label>
         <div class="row">
-          <label><span>Лайков за прогон не больше</span><input type="number" id="max" min="0" max="100" value="10"></label>
+          <label><span id="max-name">Лайков за прогон не больше</span><input type="number" id="max" min="0" max="100" value="10"></label>
           <label><span>Лайков за день не больше</span><input type="number" id="day" min="0" max="200" value="30"></label>
         </div>
         <label class="tick" style="margin-bottom: 12px"><input type="checkbox" id="vpn"> Только при включённом VPN или прокси-приложении</label>
@@ -168,6 +178,7 @@
           <button type="button" id="stop" disabled>Остановить</button>
         </div>
       </form>
+      <p id="steady" style="margin-top: 12px" hidden></p>
       <p id="result" style="margin-top: 12px" hidden></p>
       <pre id="log" hidden></pre>
       <div id="memory" hidden>
@@ -319,7 +330,15 @@ function render() {
   $('where').textContent = phone ? phone.name + (phone.wireless ? ', Wi-Fi' : ', кабель') : '';
 
   const job = phone && phone.job, running = !!job && job.state === 'running';
-  $('go').disabled = running || !phone; $('stop').disabled = !running;
+  const steady = phone && phone.steady, lasts = !!steady && steady.on;
+  $('go').disabled = running || lasts || !phone; $('stop').disabled = !running && !lasts;
+  $('steady').hidden = !(lasts || (steady && steady.note) || (!phone && state.missing)); $('steady').className = steady && steady.note && !lasts ? 'bad' : '';
+  if (!phone) $('steady').textContent = 'Постоянный режим включён и ждёт телефон. Когда он подключится, прогрев продолжится сам';
+  else if (steady) {
+    $('steady').textContent = !lasts ? 'Постоянный режим остановлен. ' + steady.note
+      : running ? 'Постоянный режим, идёт заход ' + (steady.rounds + 1)
+      : 'Постоянный режим включён, заходов было ' + steady.rounds + '. Следующий ' + when(steady.next) + (steady.note ? '. Причина: ' + steady.note : '');
+  }
   $('result').hidden = !job || running; $('log').hidden = !job;
   if (job) {
     $('result').textContent = job.result; $('result').className = job.state === 'failed' ? 'bad' : '';
@@ -330,7 +349,7 @@ function render() {
   const memory = phone && phone.memory;
   $('memory').hidden = !memory || memory.topic == null;
   if (memory) {
-    $('learned-history').textContent = memory.history.length ? 'Постов по теме в ленте и рилсах, по прогонам: ' + memory.history.map((one) => one + '%').join(', ') : 'Доля темы в ленте и рилсах появится после первого прогона';
+    $('learned-history').textContent = memory.history.length ? 'Постов по теме в ленте и рилсах, по прогонам: ' + memory.history.map((one) => one + '%').join(', ') : 'Доля темы появится, когда за прогон наберётся хотя бы 5 постов в ленте и рилсах';
     $('learned-words').textContent = memory.learned.length ? 'Слова, которые идут с темой: ' + memory.learned.join(', ') : 'Слов, которые идут с темой, пока нет: нужно больше постов';
     $('liked-today').textContent = 'Лайков сегодня: ' + memory.liked_today;
     $('forget').disabled = running;
@@ -342,6 +361,11 @@ function render() {
     : tunnel.own && tunnel.open ? 'Туннель запущен своей командой. Адрес впиши в config.json, поле public_url' : 'Получаю адрес, это несколько секунд';
   $('copy').disabled = !tunnel.address;
   $('tunnel-problem').hidden = !tunnel.problem; $('tunnel-problem').textContent = tunnel.problem;
+}
+function when(moment) {
+  const date = new Date(moment * 1000), left = moment - Date.now() / 1000;
+  if (left < 60) return 'сейчас начнётся';
+  return (date.toDateString() === new Date().toDateString() ? 'в ' : date.toLocaleDateString('ru', { day: 'numeric', month: 'long' }) + ' в ') + date.toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
 }
 function choose(done) { if (done.serial) { serial = done.serial; localStorage.setItem('phone', serial); } flash(done.text); }
 
@@ -518,7 +542,7 @@ $('shot').onclick = () => { if (gotFrame) screen_.toBlob((blob) => save(blob, 'p
 function tab(name) { all('[data-tab]').forEach((one) => one.setAttribute('aria-selected', one.dataset.tab === name)); all('[data-panel]').forEach((one) => { one.hidden = one.dataset.panel !== name; }); }
 all('[data-tab]').forEach((one) => { one.onclick = () => tab(one.dataset.tab); });
 
-const fields = ['minutes', 'feed', 'reels', 'search', 'query', 'topic', 'skip', 'max', 'day'];
+const fields = ['minutes', 'pause', 'since', 'until', 'feed', 'reels', 'search', 'query', 'topic', 'skip', 'max', 'day'];
 const picked = (name) => document.querySelector('input[name=' + name + ']:checked').value;
 try {
   const kept = JSON.parse(localStorage.getItem('run') || '{}');
@@ -526,14 +550,18 @@ try {
   $('vpn').checked = !!kept.vpn;
   ['mode', 'likes'].forEach((name) => { const one = document.querySelector('input[name=' + name + '][value="' + kept[name] + '"]'); if (one) one.checked = true; });
 } catch { /* an old or broken record */ }
-function modes() { all('[data-mode]').forEach((one) => { one.hidden = (one.dataset.mode === 'auto') !== (picked('mode') === 'auto'); }); }
+function modes() {
+  all('[data-mode]').forEach((one) => { one.hidden = !one.dataset.mode.split(' ').includes(picked('mode')); });
+  const steady = picked('mode') === 'steady';
+  $('minutes-name').textContent = steady ? 'Минут за заход' : 'Сколько минут'; $('max-name').textContent = steady ? 'Лайков за заход не больше' : 'Лайков за прогон не больше';
+}
 all('input[name=mode]').forEach((one) => { one.onchange = modes; }); modes();
 $('run').onsubmit = (event) => {
   event.preventDefault();
   localStorage.setItem('run', JSON.stringify({ ...Object.fromEntries(fields.map((id) => [id, $(id).value])), vpn: $('vpn').checked, mode: picked('mode'), likes: picked('likes') }));
   const whole = (id) => Math.max(0, Math.floor(+$(id).value || 0));
   const count = (id) => { const top = whole(id); return picked('mode') === 'exact' || !top ? top : 1 + Math.floor(Math.random() * top); };
-  const much = picked('mode') === 'auto' ? { minutes: whole('minutes') || 1 } : { feed: count('feed'), reels: count('reels'), search: count('search') };
+  const mode = picked('mode'), much = mode === 'auto' ? { minutes: whole('minutes') || 1 } : mode === 'steady' ? { steady: true, minutes: whole('minutes') || 1, pause: whole('pause'), since: $('since').value, until: $('until').value } : { feed: count('feed'), reels: count('reels'), search: count('search') };
   press($('go'), () => ask('/api/start', { serial, ...much, query: $('query').value, topic: $('topic').value, skip: $('skip').value, likes: picked('likes'), max_likes: whole('max'), day_likes: whole('day'), need_vpn: $('vpn').checked }));
 };
 $('stop').onclick = () => press($('stop'), () => ask('/api/stop', { serial }));
