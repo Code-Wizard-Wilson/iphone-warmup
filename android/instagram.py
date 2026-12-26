@@ -4,6 +4,7 @@ Buttons are found by their ids and names from instagram.json, not by their place
 """
 
 import json
+import math
 import os
 import random
 import re
@@ -17,6 +18,7 @@ with open(os.path.join(HERE, "instagram.json"), encoding="utf-8") as file:
 IDS = {name: set(values) for name, values in KNOWN["ids"].items()}
 WORDS = {name: [plain(value) for value in values] for name, values in KNOWN["words"].items()}
 PACKAGE = KNOWN["package"]
+PHOTO = re.compile(r"(?<!\d)(\d{1,2})\s*(?:%s)\s*(\d{1,2})(?!\d)" % "|".join(re.escape(word) for word in WORDS["of"]))
 NAMES = {"feed": "лента", "reels": "рилсы", "search": "поиск"}
 
 
@@ -38,7 +40,8 @@ class Post:
     def __init__(self, nodes, like, author, full):
         self.like = like
         self.full = full
-        self.below = None  # where the next post begins, if it is on the screen
+        self.below = None  # the author of the next post, if on the screen
+        self.photo = None  # (node, number, of how many) when there are several photos
         texts = [value for node in nodes for value in (node.text, node.desc) if value]
         self.words = [word for text in texts for word in words_of(text)]
         self.author = author
@@ -51,6 +54,17 @@ class Post:
         self.key = (self.name, tuple(steady[:3]))
 
 
+def throw(glide, density):
+    """(px/s, seconds): how fast a finger must leave the screen for a list to roll that far, and how long it rolls.
+
+    This is the formula of Android's own OverScroller, turned around.
+    """
+    friction = 0.015 * 9.80665 * 39.37 * density * 0.84
+    power = math.log(0.78) / math.log(0.9)
+    pace = math.log(max(glide, 1) / friction) * (power - 1) / power
+    return math.exp(pace) * friction / 0.35, math.exp(pace / (power - 1))
+
+
 class Run:
     def __init__(self, phone, plan, log, stop, diary):
         """phone is a Hands object, plan is a dict, log takes a line, stop is an Event, diary remembers."""
@@ -60,6 +74,10 @@ class Run:
         self.liked = self.missed = self.ads = 0
         self.likes_off = self.restarted = False
         self.since_check = 0
+        self.grip = diary.record.get("grip", 1.0)  # how far lists really roll on this phone, compared to the formula
+        self.above = None    # the author of a post so tall that its name is already off the screen
+        self.aim = None      # what the last throw was aimed at, to correct the grip
+        self.flips = True
         self.began = time.monotonic()
         self.goal = plan["feed"] + plan["reels"] + plan["search"]
 
@@ -74,12 +92,39 @@ class Run:
         wide, tall = (node.right - node.left) // 5, (node.bottom - node.top) // 5
         self.phone.tap(x + random.randint(-wide, wide), y + random.randint(-tall, tall))
 
-    def swipe(self, start, end, fast=True):
+    def swipe(self, start, end):
         width, height = self.phone.size
         x = width * random.uniform(0.45, 0.6)
-        # A slow finger, half a screen a second: a faster one leaves the feed rolling past the next post.
-        long = random.randint(180, 280) if fast else int(abs(start - end) * random.uniform(1900, 2300))
-        self.phone.swipe(x, height * start, x + width * random.uniform(-0.03, 0.03), height * end, long)
+        self.phone.swipe(x, height * start, x + width * random.uniform(-0.03, 0.03), height * end, random.randint(180, 280))
+
+    def roll(self, way, target=None):
+        """Throws the feed up by a part of the screen, the way a thumb does: a short flick, the rest is inertia."""
+        width, height = self.phone.size
+        way = max(0.08, min(0.95, way))
+        length = way * height / self.grip
+        drag = min(length * random.uniform(0.4, 0.55), height * 0.5)
+        speed, rolling = throw(length - drag, self.phone.density)
+        drag += self.phone.density / 20  # the first 8 dp only wake the list up
+        start = height * random.uniform(0.7, 0.8)
+        x = width * random.uniform(0.5, 0.75)
+        self.phone.swipe(x, start, x + width * random.uniform(-0.06, 0.03), start - drag, max(60, int(drag / speed * 1000)))
+        self.aim = (target.text or target.desc, target.top, length) if target else None
+        self.rest(rolling + 0.15, rolling + 0.6)
+
+    def measure(self, nodes):
+        """Compares the last throw with where its target really is now."""
+        if not self.aim:
+            return
+        (name, top, length), self.aim = self.aim, None
+        now = next((node for node in nodes if node.id in IDS["author"] and (node.text or node.desc) == name), None)
+        if now:
+            seen = (top - now.top) / length
+            self.grip += (seen - self.grip) * 0.5
+        elif self.find(nodes, "like"):
+            self.grip *= 1.2  # rolled past it
+        self.grip = max(0.4, min(2.0, self.grip))
+        with self.diary.lock:
+            self.diary.record["grip"] = round(self.grip, 3)
 
     def look(self):
         """The nodes on the screen, with whatever Instagram put on top already closed."""
@@ -151,21 +196,67 @@ class Run:
                  if height * 0.12 < node.middle[1] < height * 0.92]
         if not likes:
             return None
-        like = min(likes, key=lambda node: node.top)
+        likes.sort(key=lambda node: node.top)
+        like = likes[0]
         authors = sorted((node for node in nodes if node.id in IDS["author"]), key=lambda node: node.top)
         full = like.middle[0] > self.phone.size[0] * 0.75
         if full:
             return Post(nodes, like, authors[0] if authors else None, True)
-        above = [node for node in authors if node.top <= like.top]
+        if authors and not self.above:
+            # The buttons of the post before may still be in sight. The next one has its author above them.
+            like = next((one for one in likes if one.top >= authors[0].top), like)
+        above = [node for node in authors if node.top <= like.top] or ([self.above] if self.above else [])
         below = [node for node in authors if node.top > like.top]
-        top = above[-1].top - height * 0.02 if above else 0
+        top = above[-1].top - height * 0.02 if above and above[-1] is not self.above else 0
         bottom = below[0].top - height * 0.02 if below else height * 0.92
         inside = [node for node in nodes if top <= node.middle[1] <= bottom and node.bottom - node.top < height * 0.9]
         if not authors:
             # Where posts begin is unknown, so only the caption under the buttons surely belongs to this one.
             inside = [node for node in inside if like.top - height * 0.02 <= node.middle[1] <= like.bottom + height * 0.08]
         post = Post(inside, like, above[-1] if above else None, False)
-        post.below = below[0].top if below else None
+        post.below = below[0] if below else None
+        width = self.phone.size[0]
+        for node in inside:
+            # Only a big picture above the buttons: «5 из 10» in a caption means something else.
+            found = PHOTO.search(node.desc)
+            if (found and node.right - node.left > width * 0.6 and node.bottom - node.top > height * 0.12
+                    and node.bottom <= like.bottom and 1 <= int(found[1]) <= int(found[2]) and int(found[2]) > 1):
+                post.photo = (node, int(found[1]), int(found[2]))
+        return post
+
+    def photos(self, post, score):
+        """Goes through some photos of the post. Returns the post as it is now."""
+        if not post.photo or not self.flips:
+            return post
+        node, number, total = post.photo
+        # The closer to the topic, the more there is to look at.
+        if score >= SURE:
+            wanted = random.randint(2, 6)
+        elif score >= MAYBE:
+            wanted = random.randint(1, 2)
+        else:
+            wanted = 1 if random.random() < 0.3 else 0
+        width, height = self.phone.size
+        first = number
+        # Never past the last one: there the same movement opens the messages.
+        while number < min(total, first + wanted):
+            y = (max(node.top, height * 0.12) + min(node.bottom, height * 0.88)) / 2 + height * random.uniform(-0.04, 0.04)
+            self.phone.swipe(width * random.uniform(0.74, 0.84), y, width * random.uniform(0.18, 0.3),
+                             y + height * random.uniform(-0.015, 0.015), random.randint(150, 260))
+            self.rest(*((1.3, 2.8) if score >= SURE else (0.8, 1.6)))
+            now = self.post(self.look())
+            if not now or now.name != post.name:
+                self.log("вместо следующего фото открылось что-то другое, фото больше не листаю")
+                self.flips = False
+                self.phone.key("BACK")
+                self.rest(1)
+                return self.post(self.look()) or post
+            post = now
+            if not now.photo or now.photo[1] <= number:
+                break
+            node, number, _ = now.photo
+        if number > first:
+            self.log("листал фото: %d из %d" % (number, total))
         return post
 
     @property
@@ -225,6 +316,7 @@ class Run:
         signed = False
         while got < goal and not (until and time.monotonic() >= until):
             nodes = self.look()
+            self.measure(nodes)
             post = self.post(nodes)
             signed = signed or any(node.id in IDS["author"] for node in nodes)
             # In the feed a post without its author on the screen is the rest of the one above.
@@ -233,12 +325,17 @@ class Run:
                 if blind > 15:
                     self.log("%s: постов не видно, посмотрел %d из %d" % (name, got, goal))
                     return False
-                self.reach(nodes)
+                if place == "reels" and blind % 3:
+                    self.rest(0.8, 1.2)  # a reel is still loading
+                else:
+                    self.reach(nodes)
                 continue
             blind = 0
             if last and post.key == last.key:
                 stuck += 1
-                if stuck <= 2:
+                if stuck == 1 and not post.full:
+                    self.next(post)  # rolled less than expected
+                elif stuck <= 2:
                     self.swipe(0.85, 0.12)
                     self.rest(0.8)
                 elif stuck == 3 and place != "search":
@@ -298,6 +395,8 @@ class Run:
                 wanted = score >= SURE
             # Watching to the end is a stronger sign of interest than a like.
             self.rest(*watching(score, post.words))
+            # Each photo may have a description of its own, so from here on the post is what it is now.
+            post = last = self.photos(post, score)
             if wanted:
                 # The post is looked at again: in these seconds the screen may have moved.
                 now = self.post(self.look())
@@ -312,29 +411,29 @@ class Run:
             self.next(post)
         return True
 
-    HEAD = 0.17  # where a post should begin; the feed still rolls a little further
+    HEAD = 0.2  # where a post should begin
 
     def reach(self, nodes):
-        """Brings the next author to the top, so that the whole post fits on the screen."""
+        """Brings up the post whose buttons are still below the screen."""
         height = self.phone.size[1]
-        tops = [node.top for node in nodes if node.id in IDS["author"] and node.top > height * 0.22]
-        self.climb(min(tops) / height - self.HEAD if tops else 0.4)
-        self.rest(0.6, 0.9)
-
-    def climb(self, way):
-        """Moves the feed by a part of the screen. Starts above the tabs, ends below the title."""
-        way = max(0.08, min(0.75, way))
-        self.swipe(0.1 + way, 0.1, fast=False)
+        found = [node for node in nodes if node.id in IDS["author"]]
+        target = max(found, key=lambda node: node.top) if found else None
+        if target and target.top > height * 0.16:
+            self.roll(target.top / height - 0.11, target)
+            return
+        # Its author is at the top and the buttons are still not here: a post taller than the screen.
+        self.above = target or self.above
+        self.roll(0.4)
 
     def next(self, post):
+        self.above = None
         if post.full:
             self.swipe(0.78, 0.22)
             self.rest(0.9, 1.3)
             return
         # Without the next author in sight, the buttons just seen must at least leave the screen.
         height = self.phone.size[1]
-        self.climb(post.below / height - self.HEAD if post.below else max(0.3, post.like.bottom / height - 0.05))
-        self.rest(0.8, 1.2)
+        self.roll(post.below.top / height - self.HEAD if post.below else max(0.3, post.like.bottom / height - 0.05), post.below)
 
     # Search
 
@@ -494,7 +593,7 @@ class Hands:
 
     def __init__(self, adb, serial, reader):
         self.adb, self.serial, self.reader = adb, serial, reader
-        self.size = None
+        self.size = self.density = None
 
     def shell(self, *words, **options):
         """Again after a broken connection. A press is repeated only if the phone never got it."""
@@ -516,6 +615,8 @@ class Hands:
         if not found:
             raise Problem("Телефон не сказал размер экрана")
         self.size = tuple(int(value) for value in found[-1])
+        found = re.findall(r"density: (\d+)", self.shell("wm", "density"))
+        self.density = int(found[-1]) if found else round(self.size[0] / 1080 * 420)
         self.key("WAKEUP")
         try:
             self.adb.shell(self.serial, "wm", "dismiss-keyguard")
