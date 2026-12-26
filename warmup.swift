@@ -15,11 +15,14 @@ let shotPath = "/tmp/warmup-frame.png"
 let framesDir = "/tmp/warmup-frames"
 let errPath = "/tmp/warmup-pmd.err"
 let tunnelPath = "/tmp/warmup-tunnel.out"
+let trafficPath = "/tmp/warmup-traffic.txt"
+let trafficErrPath = "/tmp/warmup-traffic.err"
 var frameNo = 0
 
 // Plain pids, because the signal handler may touch nothing heavier.
 var tunnelPid: Int32 = 0
 var childPid: Int32 = 0
+var trafficPid: Int32 = 0
 
 func resetFrames() {
     let fm = FileManager.default
@@ -56,6 +59,7 @@ func keepFrame(_ label: String) {
 func stopOnSignals() {
     let handler: @convention(c) (Int32) -> Void = { sig in
         if childPid > 0 { kill(childPid, SIGTERM) }
+        if trafficPid > 0 { kill(trafficPid, SIGTERM) }
         if tunnelPid > 0 {
             // Ctrl+C lets the tunnel close itself, SIGTERM is for when it does not.
             kill(tunnelPid, SIGINT)
@@ -70,8 +74,14 @@ func stopOnSignals() {
 }
 
 func emptyFile(_ path: String) -> FileHandle? {
-    _ = FileManager.default.createFile(atPath: path, contents: nil)
+    // Traffic and errors are nobody else's business on a shared Mac.
+    try? FileManager.default.removeItem(atPath: path)
+    _ = FileManager.default.createFile(atPath: path, contents: nil, attributes: [.posixPermissions: 0o600])
     return FileHandle(forWritingAtPath: path)
+}
+
+func fileSize(_ path: String) -> Int {
+    ((try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber) ?? nil)?.intValue ?? 0
 }
 
 func waitFor(_ p: Process, seconds: Double) -> Bool {
@@ -88,18 +98,20 @@ enum Halt: Error {
     case phone(String)
     case limited(String)
     case person(String)
+    case proxy(String)
 
     var code: Int32 {
         switch self {
         case .phone: return 1
         case .limited: return 3
         case .person: return 4
+        case .proxy: return 6
         }
     }
 
     var reason: String {
         switch self {
-        case .phone(let text), .limited(let text), .person(let text): return text
+        case .phone(let text), .limited(let text), .person(let text), .proxy(let text): return text
         }
     }
 }
@@ -155,8 +167,8 @@ final class Phone {
         }
     }
 
-    private func reasonFromFile(_ fallback: String) -> Failure {
-        let raw = (try? String(contentsOfFile: errPath, encoding: .utf8)) ?? ""
+    private func reasonFromFile(_ fallback: String, _ path: String = errPath) -> Failure {
+        let raw = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
         let why = explain(raw, fallback: fallback)
         return Failure(text: why.text, retry: why.retry)
     }
@@ -262,8 +274,7 @@ final class Phone {
             // An old picture must not pass for a new one.
             try? FileManager.default.removeItem(atPath: shotPath)
             try once(["developer", "dvt", "screenshot", shotPath], stdin: nil, timeout: 60)
-            let size = (try? FileManager.default.attributesOfItem(atPath: shotPath)[.size] as? NSNumber)?.intValue ?? 0
-            guard size > 10_000 else { throw Failure(text: "снимок экрана пустой", retry: true) }
+            guard fileSize(shotPath) > 10_000 else { throw Failure(text: "снимок экрана пустой", retry: true) }
         }
     }
 
@@ -271,6 +282,51 @@ final class Phone {
         try attempt {
             try once(["developer", "core-device", "universal-hid-service", "session"], stdin: script, timeout: 60)
         }
+    }
+
+    /// Packets the phone sent and received while the work was going on.
+    func traffic(during work: () throws -> Void) throws -> [Packet] {
+        var pauses: [UInt32] = [1, 3]
+        while true {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: pmd)
+            // Not over the tunnel: this service answers on the cable only.
+            p.arguments = ["pcap", "--count", "6000"] + (udid.map { ["--udid", $0] } ?? [])
+            p.environment = ProcessInfo.processInfo.environment.merging(["PYTHONUNBUFFERED": "1"]) { _, new in new }
+            p.standardInput = FileHandle.nullDevice
+            p.standardOutput = emptyFile(trafficPath)
+            p.standardError = emptyFile(trafficErrPath)
+            defer { try? FileManager.default.removeItem(atPath: trafficPath) }
+            do {
+                try start(p)
+                trafficPid = p.processIdentifier
+                defer {
+                    if p.isRunning { p.terminate() }
+                    if !waitFor(p, seconds: 2) { kill(p.processIdentifier, SIGKILL) }
+                    trafficPid = 0
+                }
+                // The first packet of anything on the phone means the recording is on.
+                let end = Date().addingTimeInterval(8)
+                while Date() < end && p.isRunning && fileSize(trafficPath) == 0 { usleep(50_000) }
+                if !p.isRunning && p.terminationStatus != 0 {
+                    throw reasonFromFile("запись сети не включилась", trafficErrPath)
+                }
+                try work()
+                _ = waitFor(p, seconds: 2)
+                return readPackets(trafficPath)
+            } catch let failure as Failure {
+                guard failure.retry, !pauses.isEmpty else {
+                    throw Halt.proxy("Прокси не проверить: \(failure.text)")
+                }
+                let pause = pauses.removeFirst()
+                log("\(failure.text). Повторю через \(pause) с")
+                sleep(pause)
+            }
+        }
+    }
+
+    func closeInstagram() -> Bool {
+        (try? attempt { try once(["developer", "dvt", "pkill", "Instagram"], stdin: nil, timeout: 30) }) != nil
     }
 
     func openInstagram(fresh: Bool = false) throws {
@@ -638,6 +694,170 @@ func log(_ line: String) {
     fflush(stdout)
 }
 
+typealias IP = [UInt8]
+
+struct End {
+    let ip: IP
+    let port: Int
+
+    var text: String {
+        if ip.count == 4 { return ip.map(String.init).joined(separator: ".") }
+        return stride(from: 0, to: 16, by: 2).map { String(Int(ip[$0]) << 8 | Int(ip[$0 + 1]), radix: 16) }
+            .joined(separator: ":")
+    }
+
+    /// Somewhere on the internet, not in the home network or on the phone itself.
+    var isPublic: Bool {
+        if ip.count == 16 { return ip[0] & 0xE0 == 0x20 || Array(ip.prefix(4)) == [0, 0x64, 0xFF, 0x9B] }
+        switch (ip[0], ip[1]) {
+        case (0, _), (10, _), (127, _), (169, 254), (172, 16...31), (192, 168), (100, 64...127), (224..., _): return false
+        default: return true
+        }
+    }
+
+    /// Networks announced by Meta (AS32934).
+    var isMeta: Bool {
+        if ip.count == 16 { return Array(ip.prefix(4)) == [0x2A, 0x03, 0x28, 0x80] }
+        switch (ip[0], ip[1], ip[2]) {
+        case (31, 13, 24...31), (31, 13, 64...127), (45, 64, 40...43), (57, 141, _), (57, 144...147, _),
+             (66, 220, 144...159), (69, 63, 176...191), (69, 171, 224...255), (74, 119, 76...79),
+             (102, 132, 96...111), (103, 4, 96...99), (129, 134, _), (157, 240, _), (163, 70, 128...255),
+             (163, 77, 128...191), (173, 252, 64...127), (179, 60, 192...195), (185, 60, 216...219),
+             (185, 89, 216...219), (204, 15, 20...23): return true
+        default: return false
+        }
+    }
+}
+
+struct Packet {
+    let process: String
+    let interface: String
+    let ends: [End]
+
+    /// Wi-Fi, cable or cellular.
+    var outside: Bool { interface.hasPrefix("en") || interface.hasPrefix("pdp_ip") }
+    var inVPN: Bool { interface.hasPrefix("utun") || interface.hasPrefix("ipsec") || interface.hasPrefix("ppp") }
+    var own: Bool { process == "Instagram" }
+    var remote: End? {
+        // With IPv6 both ends are public, the server is the one with the lower port.
+        ends.filter(\.isPublic).min { $0.port < $1.port }
+    }
+}
+
+/// Reads what `pymobiledevice3 pcap` prints: a line about the packet, then its bytes.
+/// Only the addresses are looked at.
+func readPackets(_ path: String) -> [Packet] {
+    guard let file = FileManager.default.contents(atPath: path) else { return [] }
+    var packets: [Packet] = []
+    var process = ""
+    var interface = ""
+    var bytes: [UInt8] = []
+    func finish() {
+        defer { bytes = [] }
+        if process.isEmpty { return }
+        // Inside a VPN the bytes start differently, and who sent them is all that matters.
+        let bare = Packet(process: process, interface: interface, ends: [])
+        guard bare.outside else { return packets.append(bare) }
+        guard bytes.count >= 38 else { return }
+        // 14 bytes of Ethernet, then IP.
+        let ip = Array(bytes[14...])
+        let v6 = ip[0] >> 4 == 6
+        let head = v6 ? 40 : Int(ip[0] & 15) * 4
+        let kind = v6 ? ip[6] : ip[9]
+        guard v6 || ip[0] >> 4 == 4, kind == 6 || kind == 17, ip.count >= head + 4 else { return }
+        func end(_ at: Int, _ port: Int) -> End {
+            End(ip: Array(ip[at..<(at + (v6 ? 16 : 4))]), port: Int(ip[head + port]) << 8 | Int(ip[head + port + 1]))
+        }
+        packets.append(Packet(process: process, interface: interface,
+                              ends: v6 ? [end(8, 0), end(24, 2)] : [end(12, 0), end(16, 2)]))
+    }
+    for line in file.split(separator: 10) {
+        if line.count > 9, line[line.startIndex + 8] == 58, line.starts(with: Data("000000".utf8)) {
+            guard bytes.count < 80 else { continue }
+            let text = String(decoding: line.dropFirst(10).prefix(49), as: UTF8.self)
+            bytes += text.split(separator: " ").compactMap { UInt8($0, radix: 16) }
+        } else if line.count < 300 {
+            let text = String(decoding: line, as: UTF8.self)
+            guard let from = text.range(of: "Process "), let to = text.range(of: "), Interface: "),
+                  let pid = text.range(of: " (", options: .backwards, range: from.upperBound..<to.lowerBound)
+            else { continue }
+            finish()
+            process = String(text[from.upperBound..<pid.lowerBound])
+            interface = String(text[to.upperBound...].prefix { $0 != " " })
+        }
+    }
+    finish()
+    return packets
+}
+
+struct Proxy {
+    let name: String
+    let addresses: [IP]
+    let port: Int?
+
+    /// Takes "host:port". Nil when it is written some other way or the name is unknown.
+    init?(_ text: String) {
+        let parts = text.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard (1...2).contains(parts.count), !parts[0].isEmpty, !text.contains("@"), !text.contains("/") else { return nil }
+        var number: Int?
+        if parts.count == 2 {
+            guard let given = Int(parts[1]), (1...65535).contains(given) else { return nil }
+            number = given
+        }
+        func v4(_ text: String) -> IP? {
+            let bytes = text.split(separator: ".", omittingEmptySubsequences: false).map { UInt8($0) }
+            return bytes.count == 4 && !bytes.contains(nil) ? bytes.compactMap { $0 } : nil
+        }
+        name = text
+        if let ip = v4(parts[0]) {
+            addresses = [ip]
+            port = nil
+        } else {
+            addresses = Host(name: parts[0]).addresses.compactMap(v4)
+            guard !addresses.isEmpty else { return nil }
+            // The phone may get another address for the same name. Then an unusual port tells it apart.
+            port = number.flatMap { [80, 443].contains($0) ? nil : $0 }
+        }
+    }
+
+    func isEnd(of packet: Packet) -> Bool {
+        packet.ends.contains { end in
+            // Cellular networks without IPv4 put the address into the last four bytes.
+            addresses.contains(Array(end.ip.suffix(4))) || (port != nil && end.port == port)
+        }
+    }
+}
+
+enum Route {
+    case direct(address: String, by: String)
+    case proxied
+    /// Instagram is in some VPN, but nobody talks to this proxy.
+    case otherVPN
+    /// Instagram itself is not in sight, though the proxy is in use.
+    case unseen
+    case silent
+}
+
+func route(_ packets: [Packet], _ proxy: Proxy) -> Route {
+    let outside = packets.filter(\.outside)
+    let toProxy = outside.filter(proxy.isEnd)
+    let past = outside.filter { !proxy.isEnd(of: $0) }
+    // A proxy app set to rules can let Instagram out by itself. Then its own packets go to Meta.
+    let tunnels = Set(toProxy.filter { !$0.own }.map(\.process))
+    let leaks = past.filter { packet in
+        guard let remote = packet.remote else { return false }
+        return packet.own || (tunnels.contains(packet.process) && remote.isMeta)
+    }
+    // One or two packets may be the end of an old connection.
+    if leaks.count >= 3, let first = leaks.last, let remote = first.remote {
+        return .direct(address: remote.text, by: first.process)
+    }
+    let inside = packets.contains { $0.own && $0.inVPN }
+    if toProxy.filter(\.own).count >= 3 || (inside && toProxy.count >= 3) { return .proxied }
+    if inside { return .otherVPN }
+    return toProxy.count >= 3 ? .unseen : .silent
+}
+
 struct Plan {
     let feed: Int
     let reels: Int
@@ -646,6 +866,7 @@ struct Plan {
     let topic: [String]
     let byTopic: Bool
     let maxLikes: Int
+    let proxy: Proxy?
 }
 
 final class Run {
@@ -654,10 +875,72 @@ final class Run {
     var stats = Stats()
     var likesOff = false
     var restarted = false
+    var sinceCheck = 0
+    var blindChecks = 0
 
     init(phone: Phone, plan: Plan) {
         self.phone = phone
         self.plan = plan
+    }
+
+    func leak(_ address: String, _ by: String) -> Halt {
+        let closed = phone.closeInstagram() ? "Закрыл его" : "Закрой его сам"
+        let how = by == "Instagram"
+            ? "Включи прокси на iPhone, надёжнее приложением в режиме «всё через прокси»"
+            : "Его выпускает само приложение прокси (\(by)): поставь в нём режим «всё через прокси»"
+        return .proxy("Instagram ходит мимо прокси, напрямую на \(address). \(closed). \(how)")
+    }
+
+    /// Starts Instagram anew and looks where its packets go. Connections opened before
+    /// the proxy was turned on would otherwise stay direct.
+    func openThroughProxy(_ proxy: Proxy) throws {
+        log("проверяю прокси \(proxy.name)")
+        var last = Route.silent
+        for _ in 1...3 {
+            last = route(try phone.traffic {
+                try phone.openInstagram(fresh: true)
+                try phone.gestures("sleep 3\n")
+            }, proxy)
+            switch last {
+            case .direct(let address, let by): throw leak(address, by)
+            case .proxied:
+                log("прокси работает: Instagram идёт через \(proxy.name)")
+                return
+            case .otherVPN, .unseen, .silent: continue
+            }
+        }
+        switch last {
+        case .unseen:
+            // Direct packets are always visible. Three fresh starts without a single one mean a tunnel.
+            log("прокси работает: мимо \(proxy.name) Instagram не ходит")
+        case .otherVPN:
+            _ = phone.closeInstagram()
+            throw Halt.proxy("Instagram идёт через VPN, но не через \(proxy.name). Проверь адрес и режим «всё через прокси»")
+        default:
+            _ = phone.closeInstagram()
+            throw Halt.proxy("Прокси не проверить: Instagram не выходит в сеть. Проверь, что прокси живой")
+        }
+    }
+
+    /// Every fifth post the swipe goes with a look at the traffic: a proxy may drop mid-run.
+    func swipeOn() throws {
+        let move = { try self.phone.gestures(swipe() + "sleep 0.4\n") }
+        sinceCheck += 1
+        guard let proxy = plan.proxy, sinceCheck >= 5 else { return try move() }
+        switch route(try phone.traffic(during: move), proxy) {
+        case .direct(let address, let by):
+            throw leak(address, by)
+        case .proxied, .unseen:
+            sinceCheck = 0
+            blindChecks = 0
+        case .otherVPN, .silent:
+            // The next post may have been loaded in advance, so look again right away.
+            blindChecks += 1
+            if blindChecks == 4 {
+                _ = phone.closeInstagram()
+                throw Halt.proxy("Прокси \(proxy.name) пропал: соединений с ним больше нет")
+            }
+        }
     }
 
     /// A fresh look at the screen, with whatever Instagram put on top already closed.
@@ -771,7 +1054,7 @@ final class Run {
             } else {
                 log("\(name): \(plan.byTopic ? "не по теме" : "не третий")")
             }
-            try phone.gestures(swipe() + "sleep 0.4\n")
+            try swipeOn()
         }
     }
 
@@ -813,9 +1096,13 @@ final class Run {
     func go() throws -> Bool {
         log("подключаюсь к телефону")
         try phone.connect()
-        log("открываю Instagram")
-        try phone.openInstagram()
-        try phone.gestures("sleep 1.2\n")
+        if let proxy = plan.proxy {
+            try openThroughProxy(proxy)
+        } else {
+            log("открываю Instagram")
+            try phone.openInstagram()
+            try phone.gestures("sleep 1.2\n")
+        }
         for (place, goal) in [(Place.feed, plan.feed), (.reels, plan.reels)] where goal > 0 {
             log(place == .feed ? "лента" : "рилсы")
             try phone.gestures(place.tab ?? "")
@@ -859,18 +1146,40 @@ func main() -> Int32 {
     let given = topicWords(value("--topic") ?? "")
     let topic = given.isEmpty ? topicWords(query) : given
     let byTopic = value("--likes") != "third" && canRead && !topic.isEmpty
+    var proxy: Proxy?
+    if let given = value("--proxy") {
+        proxy = Proxy(given)
+        if proxy == nil {
+            log("СТОП: адрес прокси не подошёл. Нужен хост:порт без логина и пароля, и чтобы такой хост существовал")
+            return 2
+        }
+    }
+    // Checks the proxy and does nothing else.
+    let proxyOnly = args.contains("--proxy-only")
     let plan = Plan(
         feed: asked("--feed") ?? Int.random(in: 1...cap),
         reels: asked("--reels") ?? Int.random(in: 1...cap),
         search: asked("--search") ?? Int.random(in: 1...cap),
-        query: query, topic: topic, byTopic: byTopic, maxLikes: asked("--max-likes") ?? 10
+        query: query, topic: topic, byTopic: byTopic, maxLikes: asked("--max-likes") ?? 10, proxy: proxy
     )
-    if plan.search > 0 && (query.isEmpty || query.contains { $0 != " " && ruKeys[$0] == nil }) {
+    if !proxyOnly && plan.search > 0 && (query.isEmpty || query.contains { $0 != " " && ruKeys[$0] == nil }) {
         log("СТОП: в словах поиска только русские буквы и пробелы, а пришло «\(query)»")
         return 2
     }
 
     stopOnSignals()
+    if proxyOnly, let proxy {
+        let phone = Phone(udid: value("--udid"), rsd: rsd)
+        defer { phone.closeTunnel() }
+        do {
+            try phone.connect()
+            try Run(phone: phone, plan: plan).openThroughProxy(proxy)
+            return 0
+        } catch {
+            log("СТОП: \((error as? Halt)?.reason ?? String(describing: error))")
+            return (error as? Halt)?.code ?? 1
+        }
+    }
     resetFrames()
     log("старт: лента \(plan.feed), рилсы \(plan.reels), поиск \(plan.search)")
     log(byTopic ? "лайки по теме: \(topic.joined(separator: ", ")), не больше \(plan.maxLikes)"

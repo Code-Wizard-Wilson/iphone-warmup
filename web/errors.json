@@ -3,6 +3,8 @@
    "text": "iPhone не доверяет этому Mac. Переткни кабель и нажми на телефоне «Доверять»", "retry": false},
   {"match": ["password protected", "PasswordRequired", "DeviceLocked", "device is locked", "device was not, or could not be, unlocked", "reason: locked"],
    "text": "iPhone заблокирован. Разблокируй экран и запусти ещё раз", "retry": false},
+  {"match": ["ServiceProhibited", "service is USB only"],
+   "text": "Сеть телефона видно только по кабелю. Подключи iPhone по USB", "retry": false},
   {"match": ["Developer Mode is disabled", "DeveloperModeIsNotEnabled"],
    "text": "Режим разработчика выключен. Включи его: Настройки, Конфиденциальность и безопасность", "retry": false},
   {"match": ["Could not find a DeveloperDiskImage", "no DeveloperDiskImage to download"],

@@ -325,8 +325,9 @@
           </div>
           <label class="field" id="topic-wrap"><span>Слова темы. Пусто: тема та же, что в поиске</span><input id="topic" type="text" placeholder="нейросети, ИИ, ChatGPT"></label>
           <label class="field"><span>Лайков за прогон не больше</span><input id="max-likes" type="number" min="0" max="200" value="10"></label>
+          <label class="field"><span>Прокси, который включён на iPhone: хост:порт. Пусто: не проверять</span><input id="proxy" type="text" autocomplete="off" placeholder="203.0.113.9:8000"></label>
           <button class="go" id="go" type="submit">Запустить</button>
-          <div class="tools"><button type="button" id="stop" disabled>Остановить</button></div>
+          <div class="tools"><button type="button" id="proxy-check">Проверить прокси</button><button type="button" id="stop" disabled>Остановить</button></div>
         </form>
         <pre id="log">Ждёт.</pre>
       </div>
@@ -354,6 +355,7 @@
         <p class="note">Если Instagram ограничил действия или просит подтвердить личность, прогон останавливается и ничего не нажимает.</p>
         <p class="note">Комментарии и подписки не ставятся. В конце скрипт уходит с ролика на ленту.</p>
         <p class="note">Поиск набирает слова и открывает первый кадр.</p>
+        <p class="note">Прокси включается на самом iPhone, логин и пароль вводятся там же. Здесь нужен только адрес: по кабелю видно, куда уходят пакеты Instagram. Идут мимо прокси: Instagram закрывается, прогон останавливается.</p>
       </div>
     </section>
 
@@ -538,13 +540,13 @@ async function loadStatus() {
   return true;
 }
 
-async function post(url, wait) {
+async function post(url, wait, extra) {
   flash(wait || "Секунду, жму кнопку на телефоне.");
   try {
     const { data } = await ask(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ udid: udid() })
+      body: JSON.stringify({ udid: udid(), ...extra })
     });
     flash(data.error || data.message || data.signature || data.ip || "Готово.", !!data.error);
     if (data.rows) { status = data; paintStatus(); }
@@ -592,6 +594,24 @@ $("#use-words").addEventListener("click", () => {
   $("#query").value = $("#words").value.trim() || "нейросети";
   mode = "phone";
   show("reels");
+});
+
+/* Proxies are sold as one line with the login inside. Only host:port stays, the rest goes nowhere. */
+function hostPort(text) {
+  const plain = text.trim().replace(/^[a-z0-9]+:\/\//i, "").replace(/^.*@/, "").replace(/\/.*$/, "");
+  const parts = plain.split(":");
+  if (parts.length === 4) return /^\d+$/.test(parts[1]) ? parts[0] + ":" + parts[1] : parts[2] + ":" + parts[3];
+  return plain;
+}
+$("#proxy").value = localStorage.getItem("warmup-proxy") || "";
+$("#proxy").addEventListener("change", () => {
+  $("#proxy").value = hostPort($("#proxy").value);
+  localStorage.setItem("warmup-proxy", $("#proxy").value);
+});
+$("#proxy-check").addEventListener("click", async () => {
+  $("#proxy-check").disabled = true;
+  await post("/api/proxy", "Проверяю прокси. Instagram откроется заново, это до минуты.", { proxy: hostPort($("#proxy").value) });
+  $("#proxy-check").disabled = false;
 });
 
 const form = $("#form");
@@ -657,6 +677,7 @@ form.addEventListener("submit", async (event) => {
     likes: form.likes.value,
     topic: $("#topic").value,
     maxLikes: $("#max-likes").value === "" ? 10 : Number($("#max-likes").value),
+    proxy: hostPort($("#proxy").value),
     udid: udid()
   };
   let problem = "";

@@ -3,6 +3,7 @@
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -57,6 +58,7 @@ OUTCOMES = {
     3: "Instagram ограничил",
     4: "нужен ты",
     5: "готово без поиска",
+    6: "прокси не работает",
 }
 
 # Never roll a personalization nonce and never toggle Developer Mode.
@@ -600,6 +602,49 @@ def not_ready(udid):
     return known["text"] if known and not known["retry"] else ""
 
 
+def proxy_of(body):
+    """The proxy as host:port and an error. A login and password have no business here."""
+    text = str(body.get("proxy") or "").strip()
+    if not text:
+        return "", ""
+    if not re.fullmatch(r"[A-Za-z0-9._-]+(:\d{1,5})?", text):
+        return "", "Адрес прокси пишется как хост:порт, без логина и пароля"
+    return text, ""
+
+
+def check_proxy(udid, body):
+    proxy, error = proxy_of(body)
+    if not proxy:
+        return {"ok": False, "error": error or "Впиши адрес прокси: хост:порт"}
+    if running():
+        return {"ok": False, "error": "Идёт прогрев. Он сам следит за прокси."}
+    error = build()
+    if error:
+        return {"ok": False, "error": error}
+    if not acquire():
+        return {"ok": False, "error": "Телефон занят другой проверкой."}
+    try:
+        error = not_ready(udid)
+        if error:
+            return {"ok": False, "error": error}
+        cmd = [WARMUP, "--proxy", proxy, "--proxy-only"] + (["--udid", udid] if udid else [])
+        child = subprocess.Popen(
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, cwd=HOME, env={**os.environ, "PMD": PMD},
+        )
+        try:
+            out, _ = child.communicate(timeout=300)
+        except subprocess.TimeoutExpired:
+            end_process(child)
+            return {"ok": False, "error": "Проверка прокси шла дольше пяти минут, остановил"}
+    except OSError as exc:
+        return {"ok": False, "error": f"Не запустилась проверка: {exc.strerror}"}
+    finally:
+        phone_lock.release()
+    last = explain(out, "Проверка ничего не ответила").removeprefix("СТОП: ")
+    return {"ok": True, "message": last} if child.returncode == 0 else {"ok": False, "error": last}
+
+
 def finish_run(rec_id, state, result):
     with state_lock:
         data = load_state()
@@ -768,6 +813,8 @@ class Handler(BaseHTTPRequestHandler):
             result = press_home(udid)
         elif path == "/api/connect":
             result = connect(udid)
+        elif path == "/api/proxy":
+            result = check_proxy(udid, body)
         elif path == "/api/disconnect":
             result = disconnect()
         elif path == "/api/ip":
@@ -811,6 +858,11 @@ class Handler(BaseHTTPRequestHandler):
         topic = " ".join(str(body.get("topic") or "").split())
         if topic:
             cmd += ["--topic", topic]
+        proxy, error = proxy_of(body)
+        if error:
+            return {"ok": False, "error": error}
+        if proxy:
+            cmd += ["--proxy", proxy]
         shown = list(cmd)
         udid = self.udid_of(body)
         if udid:
