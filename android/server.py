@@ -182,10 +182,10 @@ class Worker:
                 self.port, self.pass_, self.problem = hello.get("port"), hello.get("pass"), hello.get("problem", "")
         self.tell(self.phone)
 
-    def tell(self, phone):
+    def tell(self, phone, clash=False):
         """Where the phone is now. A worker knows only what is said here."""
         self.phone = phone
-        order = {"serial": phone and phone["serial"], "state": phone["state"] if phone else "none"}
+        order = {"serial": phone and phone["serial"], "state": phone["state"] if phone else "none", "clash": clash}
         with self.lock:
             if self.process and self.port and order != self.told:
                 try:
@@ -239,6 +239,7 @@ class Panel:
         self.asking, self.looking = threading.Lock(), threading.Lock()
         self.workers = {}
         self.names = {}   # by adb's name of a phone, while it is connected
+        self.before = {}  # the same, also of phones that have gone
         self.apps = {}    # by the phone's own name: when they were looked for, and what was found, as (app, Android user)
         self.called = {}  # when a lost phone was last called over Wi-Fi
         self.closing = threading.Event()
@@ -285,8 +286,11 @@ class Panel:
                     if name not in self.workers:
                         self.adopt(number, name)
                         self.workers[name] = Worker(name, phone["name"], self.adb.path, self.port + 1)
-                if serial in self.names:
-                    found.setdefault(self.names[serial], []).append(phone)
+                    self.before[serial] = name
+                # A phone that asks about debugging again does not say who it is, but its address is known.
+                name = self.names.get(serial) or (self.before.get(serial) if phone["state"] != "device" else None)
+                if name:
+                    found.setdefault(name, []).append(phone)
             for name, ways in found.items():
                 now = self.workers[name].phone
                 # The way in use stays, so that a second connection does not break a run. Then the cable is better.
@@ -297,7 +301,7 @@ class Panel:
                 if way and way["state"] == "device" and worker.name != worker.owner and (worker.app.name, worker.user) not in self.apps[worker.owner][1]:
                     way = dict(way, state="absent")
                 worker.keep()
-                worker.tell(way)
+                worker.tell(way, self.quarrel())
 
     def look_for_apps(self, name, phone):
         """An app or its clone may be put on the phone or removed at any time, but not often."""
@@ -319,6 +323,10 @@ class Panel:
             if worker.name not in self.workers:
                 os.makedirs(worker.folder, exist_ok=True)
                 self.workers[worker.name] = worker
+
+    def quarrel(self):
+        """Two versions of adb on one computer throw each other out, and every time the phones are lost for a moment."""
+        return time.time() - self.adb.clash < 600
 
     def adopt(self, number, name):
         """Makes the phone's own folder and moves there what the common file knew about it."""
@@ -373,7 +381,7 @@ class Panel:
             self.closing.wait(2)
 
     def state(self):
-        return {"phones": self.devices(), "problem": self.phones_problem, "tunnel": self.tunnel.about(),
+        return {"phones": self.devices(), "problem": self.phones_problem, "quarrel": self.quarrel(), "tunnel": self.tunnel.about(),
                 "workers": [worker.about() for worker in sorted(self.workers.values(), key=lambda one: (one.owner, one.user or 0, one.name))],
                 "missing": len({re.sub(r"(-u\d+)?(-tiktok)?$", "", name) for name in self.lost()}), "local_key": self.door.key}
 
@@ -451,7 +459,7 @@ class Gate(Handler):
     def do(self, path, body):
         panel = self.panel
         if path.startswith("/phone/"):
-            return self.pass_on(json.dumps(body).encode("utf-8"))
+            return self.pass_on(body if self.raw(path) else json.dumps(body).encode("utf-8"))
         if path == "/api/connect":
             return {"text": panel.connect(body.get("address"))}
         if path == "/api/pair":
@@ -480,6 +488,9 @@ class Gate(Handler):
             panel.hang_up()
             return {"key": panel.door.key}
         raise Problem("Нет такой команды")
+
+    def raw(self, path):
+        return bool(re.fullmatch(r"/phone/[^/]+/api/video", path))
 
     def pass_on(self, body=b""):
         """Hands the request over and carries the bytes both ways, without looking into them."""

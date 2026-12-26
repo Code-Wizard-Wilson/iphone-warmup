@@ -15,7 +15,8 @@ class App:
         self.places = known["places"]  # where posts are looked through, search is always the last
         self.ids = {what: set(values) for what, values in known["ids"].items()}
         self.words = {what: [plain(value) for value in values] for what, values in known["words"].items()}
-        self.sheets = known.get("sheets", [])  # where Android itself asks which app to share with
+        self.sheets = known["sheets"]  # where Android itself asks which app to share with
+        self.share = known.get("share", "")  # the part of the app that takes shared files, when its name is known
 
 
 INSTAGRAM, TIKTOK = App("instagram"), App("tiktok")

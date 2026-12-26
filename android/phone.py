@@ -4,6 +4,7 @@ The screen comes from scrcpy's server (vendor/), which this file starts and talk
 Its wire format is internal and changes with versions, so the version is pinned.
 """
 
+import base64
 import hashlib
 import json
 import os
@@ -47,9 +48,10 @@ KEYS = {
 class Problem(Exception):
     """A reason written for the person."""
 
-    def __init__(self, text, retry=False, unsent=False):
+    def __init__(self, text, retry=False, unsent=False, lost=False):
         super().__init__(text)
         self.retry = retry
+        self.lost = lost  # the connection is gone, the phone may come back
         self.unsent = unsent  # the phone has surely not done what was asked
 
 
@@ -60,7 +62,7 @@ with open(os.path.join(HERE, "errors.json"), encoding="utf-8") as file:
 def explain(output, otherwise):
     for entry in ERRORS:
         if any(piece.lower() in output.lower() for piece in entry["match"]):
-            return Problem(entry["text"], entry["retry"], entry.get("unsent", False))
+            return Problem(entry["text"], entry["retry"], entry.get("unsent", False), entry.get("lost", False))
     lines = [line.strip() for line in output.splitlines() if line.strip()]
     return Problem(otherwise + (": " + lines[-1][:200] if lines else ""), True)
 
@@ -83,9 +85,20 @@ def find_adb(given=None):
                   + ". Или укажи путь ключом --adb")
 
 
+def own_key():
+    """The fingerprint of this computer's key, the way Android shows it when it asks about debugging."""
+    try:
+        with open(os.path.join(os.path.expanduser("~"), ".android", "adbkey.pub"), "rb") as file:
+            digest = hashlib.md5(base64.b64decode(file.read().split()[0])).hexdigest().upper()
+    except (OSError, ValueError, IndexError):
+        return ""
+    return ":".join(digest[i:i + 2] for i in range(0, 32, 2))
+
+
 class Adb:
     def __init__(self, path):
         self.path = path
+        self.clash = 0  # when adb of another version was last found in the place of ours
 
     def start(self, *words, serial=None, **options):
         return subprocess.Popen([self.path] + (["-s", serial] if serial else []) + list(words), **QUIET, **options)
@@ -96,9 +109,11 @@ class Adb:
                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   timeout=timeout, **QUIET)
         except subprocess.TimeoutExpired:
-            raise Problem("Телефон не ответил за %d с" % timeout, True)
+            raise Problem("Телефон не ответил за %d с" % timeout, True, lost=True)
         except OSError as problem:
             raise Problem("adb не запускается: %s" % problem)
+        if b"doesn't match this client" in done.stderr:
+            self.clash = time.time()
         if done.returncode:
             raise explain((done.stdout[-4000:] + b"\n" + done.stderr[-4000:]).decode("utf-8", "replace"), failure)
         return done.stdout
@@ -834,10 +849,12 @@ class Reader:
                 answer = self._ask("dump")
                 return answer.get("package", ""), [Node(**node) for node in answer["nodes"]]
             except Problem as problem:
+                if problem.lost:
+                    raise
                 try:
                     found = self._read_simply()
-                except Problem:
-                    raise problem
+                except Problem as second:
+                    raise second if second.lost else problem
                 self.simple = True
                 return found
         return self._read_simply()

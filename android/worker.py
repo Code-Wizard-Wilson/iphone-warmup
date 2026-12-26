@@ -20,7 +20,7 @@ import threading
 import time
 import traceback
 from collections import deque
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 import poster
 import steady
@@ -36,8 +36,8 @@ class Job:
     """A warm-up or a post, with its log."""
 
     def __init__(self, adb, serial, kind, plan, diary, lines=None, after=None, user=None, screen=None, app=INSTAGRAM,
-                 package=None):
-        """kind is a Walker, lines is the log to go on with, after is called with the outcome.
+                 package=None, where=None):
+        """kind is a Walker, lines is the log to go on with, after is called with the outcome, where is for Hands.
 
         user is the Android user of a clone, package is the name under which the app is on this phone, screen is the file that whoever works on this phone's screen holds.
         """
@@ -48,7 +48,7 @@ class Job:
         self.state = "running"
         self.result = ""
         self.reader = Reader(adb, serial)
-        self.hands = Hands(adb, serial, self.reader, user, app, package)
+        self.hands = Hands(adb, serial, self.reader, user, app, package, where, self.log, self.stop)
         self.run = kind(self.hands, plan, self.log, self.stop, diary)
         self.plan, self.diary = plan, diary
         self.thread = threading.Thread(target=self._work, daemon=True)
@@ -130,15 +130,20 @@ class Keeper:
         self.memory = Memory(os.path.join(folder, "memory.json"))
         self.diary = self.memory.diary(name)
         self.address, self.condition = None, "none"  # how adb calls the phone now, and the state it is in
+        self.clash = False  # whether adb of another version breaks our connection
         self.view = None
         self.jobs = {}  # the last warm-up and the last post
         self.lock = threading.Lock()
         self.closing = threading.Event()
         self.sockets = set()
 
-    def moved(self, address, condition):
+    def where(self):
+        return self.address, self.condition, self.clash or time.time() - self.adb.clash < 600
+
+    def moved(self, address, condition, clash=False):
         """The phone went away, came back or changed the cable for Wi-Fi."""
         with self.lock:
+            self.clash = clash
             changed = address != self.address
             self.address, self.condition = address, condition
             view, self.view = self.view, None if changed else self.view
@@ -166,7 +171,7 @@ class Keeper:
     def state(self):
         return {"serial": self.address, "state": self.condition, "memory": self.diary.about(),
                 "clone": self.user is not None, "busy": self.busy(),
-                "app": self.app.name, "title": self.app.title,
+                "app": self.app.name, "title": self.app.title, "videos": poster.stamp(),
                 "steady": steady.about(self.diary.record.get("steady")), "posted": self.diary.record.get("posted", {}),
                 **{kind: self.jobs[kind].about() if kind in self.jobs else None for kind in self.WHAT}}
 
@@ -212,18 +217,23 @@ class Keeper:
         self.go_on()
 
     def post(self, body):
-        """Puts a carousel out."""
-        if self.app is not INSTAGRAM:
-            raise Problem("Карусели программа выкладывает только в Instagram")
+        """Puts a carousel or a video out."""
         name, caption = str(body.get("name") or ""), str(body.get("caption") or "").strip()
         if len(caption) > poster.LONGEST:
-            raise Problem("Подпись длиннее %d знаков, Instagram такую не примет" % poster.LONGEST)
-        if name not in [one["name"] for one in poster.carousels()]:
-            raise Problem("Выбери карусель")
+            raise Problem("Подпись длиннее %d знаков, столько не примут" % poster.LONGEST)
+        kind = {one["name"]: one["kind"] for one in poster.things()}.get(name)
+        if not kind:
+            raise Problem("Выбери, что выложить")
         self.free()
         if self.busy():
             raise Problem("На этом телефоне сейчас работает другой аккаунт: там идёт прогрев или выкладка. Дождись конца или останови")
-        self.launch("post", poster.Posting, {"name": name, "caption": caption, "need_vpn": bool(body.get("need_vpn"))})
+        self.launch("post", poster.KIND_OF[self.app.name],
+                    {"name": name, "kind": kind, "caption": caption, "need_vpn": bool(body.get("need_vpn"))})
+        if kind == "video":
+            try:
+                poster.keep_caption(name, caption)  # it will be offered for the other app too
+            except OSError:
+                pass
 
     def running(self):
         return next((kind for kind, job in list(self.jobs.items()) if job.state == "running"), None)
@@ -256,7 +266,7 @@ class Keeper:
 
     def launch(self, kind, walker, plan, lasting=None):
         serial = self.serial
-        ours = {"user": self.user, "screen": self.screen, "app": self.app, "package": self.package}
+        ours = {"user": self.user, "screen": self.screen, "app": self.app, "package": self.package, "where": self.where}
         with self.lock:
             self.free()
             job = self.jobs.get(kind)
@@ -470,8 +480,10 @@ class Desk(Handler):
                 self.page(os.path.join(HERE, "phone.html"))
             elif path == "/api/state":
                 self.answer(200, self.keeper.state())
-            elif path == "/api/carousels":
-                self.answer(200, {"carousels": poster.carousels()})
+            elif path == "/api/things":
+                self.answer(200, {"things": poster.things()})
+            elif path.startswith("/video/"):
+                self.video(unquote(path[7:]))
             elif re.fullmatch(r"/slide/[a-z0-9-]+/\d\d\.png", path):
                 self.slide(path)
             elif path == "/api/screen":
@@ -488,8 +500,53 @@ class Desk(Handler):
         except OSError:
             self.answer(404, {"error": "Такого слайда нет"})
 
+    def video(self, name):
+        """A video for the page. Browsers ask for it in parts."""
+        found = next((one for one in poster.videos() if one["name"] == name), None)
+        asked = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
+        if not found:
+            return self.answer(404, {"error": "Такого видео нет"})
+        size = found["size"]
+        first, last = 0, size - 1
+        if asked and asked[1]:
+            first, last = int(asked[1]), min(int(asked[2] or last), last)
+        elif asked and asked[2]:
+            first = max(0, size - int(asked[2]))
+        if first > last:
+            return self.answer(416, b"", headers=[("Content-Range", "bytes */%d" % size)])
+        with open(os.path.join(poster.VIDEOS, name), "rb") as file:
+            file.seek(first)
+            self.send_response(206 if asked else 200)
+            for title, value in (("Content-Type", poster.KINDS[os.path.splitext(name)[1].lower()]), ("Accept-Ranges", "bytes"),
+                                 ("Content-Length", str(last - first + 1)), ("Cache-Control", "no-store"),
+                                 ("X-Content-Type-Options", "nosniff")) + ((("Content-Range", "bytes %d-%d/%d" % (first, last, size)),) if asked else ()):
+                self.send_header(title, value)
+            self.end_headers()
+            left = last - first + 1
+            while left:
+                data = file.read(min(left, 1 << 18))
+                if not data:
+                    self.close_connection = True
+                    return
+                self.wfile.write(data)
+                left -= len(data)
+
+    def raw(self, path):
+        return path == "/api/video"
+
+    def take(self, data):
+        ask = {name: values[0] for name, values in parse_qs(urlparse(self.path).query).items()}
+        try:
+            at, size = int(ask["at"]), int(ask["size"])
+            whole = poster.take(ask["ticket"], ask["name"], at, size, data)
+        except (KeyError, ValueError):
+            raise Problem("Запрос не подходит")
+        return {"name": whole, "things": poster.things()} if whole else {"name": None}
+
     def do(self, path, body):
         keeper = self.keeper
+        if self.raw(path):
+            return self.take(body)
         if path == "/api/start":
             keeper.begin(body)
         elif path == "/api/post":
@@ -498,7 +555,7 @@ class Desk(Handler):
             keeper.end("post" if body.get("what") == "post" else "warm")
         elif path == "/api/draw":
             poster.slides_of(str(body.get("name") or ""))
-            return {"carousels": poster.carousels()}
+            return {"things": poster.things()}
         elif path == "/api/forget":
             if keeper.running() == "warm":
                 raise Problem("Идёт прогрев. Останови его, потом забывай")
@@ -604,7 +661,7 @@ def main():
         for line in sys.stdin:
             try:
                 order = json.loads(line)
-                keeper.moved(order.get("serial"), str(order.get("state")))
+                keeper.moved(order.get("serial"), str(order.get("state")), bool(order.get("clash")))
             except (ValueError, AttributeError):
                 continue
         server.shutdown()

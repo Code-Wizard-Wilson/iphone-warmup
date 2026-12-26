@@ -1,6 +1,6 @@
 [
   {"match": ["unauthorized", "failed to authenticate"],
-   "text": "Телефон ждёт разрешения. Разблокируй его и нажми «Разрешить» в окне отладки по USB", "retry": false},
+   "text": "Телефон ждёт разрешения. Разблокируй его, поставь галочку «Всегда разрешать отладку с этого компьютера» и нажми «Разрешить»", "retry": false, "lost": true},
   {"match": ["INJECT_EVENTS", "Injecting to another application", "Injecting input events requires"],
    "text": "Телефон не даёт нажимать. На Xiaomi, Redmi и POCO включи «Отладка по USB (настройки безопасности)» в меню разработчика и перезагрузи телефон", "retry": false},
   {"match": ["no permissions", "insufficient permissions for device"],
@@ -20,7 +20,7 @@
   {"match": ["Connection refused", "No route to host", "failed to connect", "cannot connect", "Network is unreachable", "Operation timed out"],
    "text": "По этому адресу телефон не отвечает. Проверь адрес с портом и что телефон и компьютер в одной сети", "retry": true},
   {"match": ["' not found", "device not found", "no devices/emulators", "device offline", "device still authorizing"],
-   "text": "Связь с телефоном оборвалась", "retry": true, "unsent": true},
+   "text": "Связь с телефоном оборвалась", "retry": true, "unsent": true, "lost": true},
   {"match": ["error: closed", "timed out", "Broken pipe", "Connection reset"],
-   "text": "Связь с телефоном оборвалась", "retry": true}
+   "text": "Связь с телефоном оборвалась", "retry": true, "lost": true}
 ]

@@ -2,7 +2,10 @@
   "title": "TikTok",
   "packages": ["com.zhiliaoapp.musically", "com.ss.android.ugc.trill"],
   "places": {"feed": "рекомендации", "search": "поиск"},
+  "sheets": ["android", "com.android.intentresolver"],
+  "share": "com.ss.android.ugc.aweme.share.SystemShareActivity",
   "ids": {
+    "once": ["button_once"],
     "author": ["title"],
     "caption": ["desc"],
     "live": ["tv_live_tips", "tv_live_nickname"]
@@ -18,6 +21,11 @@
     "limited": ["попробуйте позже", "повторите попытку позже", "слишком много попыток", "try again later", "too many attempts", "you're tapping too fast"],
     "check": ["verify to continue", "drag the slider to fit the puzzle", "select 2 objects", "подтвердите, что вы человек"],
     "login": ["log in to tiktok", "sign up for tiktok", "войти в tiktok", "вход в tiktok", "зарегистрироваться в tiktok"],
-    "refuse": ["не сейчас", "not now", "не разрешать", "запретить", "запретить доступ", "don't allow", "deny", "skip", "пропустить"]
+    "refuse": ["не сейчас", "not now", "не разрешать", "запретить", "запретить доступ", "don't allow", "deny", "skip", "пропустить"],
+    "next": ["next", "далее"],
+    "publish": ["post", "опубликовать", "опубликовать в ленте"],
+    "drafts": ["drafts", "черновики"],
+    "story": ["your story", "ваша история"],
+    "only_me": ["only you can view this post", "только я"]
   }
 }

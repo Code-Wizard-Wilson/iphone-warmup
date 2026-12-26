@@ -6,13 +6,16 @@ Buttons are found by their ids and names from instagram.json, not by their place
 import math
 import random
 import re
+import subprocess
+import threading
 import time
 
 from apps import INSTAGRAM
-from phone import Problem, plain
+from phone import Problem, explain, own_key, plain
 from taste import MAYBE, SURE, split_time, watching, words_of
 
 PHOTO = re.compile(r"(?<!\d)(\d{1,2})\s*(?:%s)\s*(\d{1,2})(?!\d)" % "|".join(re.escape(word) for word in INSTAGRAM.words["of"]))
+KEY = re.compile(r"(?<![0-9A-F:])(?:[0-9A-F]{2}:){15}[0-9A-F]{2}(?![0-9A-F:])")
 
 
 class Stopped(Exception):
@@ -66,6 +69,7 @@ class Walker:
     """Whoever goes through an app on the phone: waits, presses, finds, and notices when it must not go on."""
 
     app = INSTAGRAM
+    ANSWER = 120  # seconds for the person to answer Android's question
 
     def __init__(self, phone, plan, log, stop, diary):
         """phone is a Hands object, plan is a dict, log takes a line, stop is an Event, diary remembers."""
@@ -129,6 +133,31 @@ class Walker:
                                   % (title, (node.text or node.desc)[:120]))
                 if any(one in word for one in words["check"]):
                     raise NeedsPerson("%s просит проверку: «%s». Пройди её сам на телефоне" % (title, (node.text or node.desc)[:120]))
+
+    def debugging(self, package, nodes):
+        """Android's question whether to allow debugging lies over everything. Answering it is up to the person."""
+        def asks(package, nodes):
+            return package == "com.android.systemui" and any(one in word for node in nodes for word in node.words for one in ("отладк", "debugging"))
+
+        if not asks(package, nodes):
+            return False
+        text = " ".join(node.text for node in nodes if node.text)
+        self.log("поверх всего окно Android: «%s». Поставь галочку «Всегда разрешать» и нажми «Разрешить», я подожду"
+                 % next(node.text for node in nodes for word in node.words if "отладк" in word or "debugging" in word)[:80])
+        key, own = KEY.search(text), own_key()
+        if key and own:
+            self.log("спрашивает этот же компьютер. Похоже, он подключился заново, а в прошлый раз галочки не было" if key[0] == own else
+                     "отпечаток ключа не от этого компьютера: спрашивает другой компьютер или программа. Если не знаешь, кто это, не разрешай")
+        limit = time.monotonic() + self.ANSWER
+        while time.monotonic() < limit:
+            self.rest(2)
+            if not asks(*self.phone.read()):
+                self.log("окно закрылось, продолжаю")
+                return True
+        self.log("ответа не дождался, закрываю окно без разрешения")
+        self.phone.key("BACK")
+        self.rest(1)
+        return True
 
     def refusal(self, nodes):
         """The button that closes a window put on top."""
@@ -250,9 +279,13 @@ class Run(Walker):
                 return nodes
             if package == "com.android.systemui" and self.phone.locked():
                 raise Problem("Телефон заблокирован. Разблокируй экран и запусти ещё раз")
+            if self.debugging(package, nodes):
+                continue
             gone += 1
             if gone == 3:
-                self.log("на экране не %s (%s), открываю его снова" % (self.app.title, package or "пусто"))
+                over = next((node.text for node in nodes if len(node.text) > 5), "")
+                self.log("на экране не %s (%s%s), открываю его снова"
+                         % (self.app.title, package or "пусто", over and ", «%s»" % over[:50]))
                 self.sure = False
                 self.phone.open()
             self.rest(1.2)
@@ -709,9 +742,15 @@ class Run(Walker):
 class Hands:
     """What a run may do with the phone."""
 
-    def __init__(self, adb, serial, reader, user=None, app=INSTAGRAM, package=None):
-        """user is the number of the Android user where a clone of the app lives, None means the main one."""
+    PATIENCE = 300  # seconds for the phone to come back after a broken connection
+
+    def __init__(self, adb, serial, reader, user=None, app=INSTAGRAM, package=None, where=None, log=None, stop=None):
+        """user is the number of the Android user where a clone of the app lives, None means the main one.
+
+        where tells how adb calls the phone now, the state it is in, and whether two versions of adb quarrel.
+        """
         self.adb, self.serial, self.reader, self.user = adb, serial, reader, user
+        self.where, self.log, self.stop = where, log or (lambda line: None), stop or threading.Event()
         self.app, self.package = app, package or app.packages[0]
         self.whose = () if user is None else ("--user", user)
         self.main = 0
@@ -719,14 +758,83 @@ class Hands:
 
     def shell(self, *words, **options):
         """Again after a broken connection. A press is repeated only if the phone never got it."""
+        press = words[0] == "input"
         for wait in (2, 4, 0):
             try:
                 return self.adb.shell(self.serial, *words, **options)
             except Problem as problem:
-                again = problem.unsent if words[0] == "input" else problem.retry
-                if not again or not wait:
+                if problem.lost and self.where and wait:
+                    self.back(problem)
+                    if press and not problem.unsent:
+                        return ""  # it may have come through, and what is on the screen next will tell
+                    continue
+                if not (problem.unsent if press else problem.retry) or not wait:
                     raise
             time.sleep(wait)
+
+    def back(self, problem):
+        """Waits until the phone is back after a broken connection. It may come back under another address."""
+        began, told = time.monotonic(), set()
+
+        def tell(what, line):
+            if what not in told:
+                told.add(what)
+                self.log(line)
+
+        while time.monotonic() - began < self.PATIENCE:
+            if self.stop.wait(1):
+                raise Stopped
+            address, condition, clash = self.where()
+            if address and condition == "device":
+                try:
+                    self.adb.shell(address, "echo", "here", timeout=5)
+                except Problem:
+                    pass
+                else:
+                    self.serial = self.reader.serial = address
+                    self.reader.close()
+                    if told:
+                        self.log("телефон снова на связи, продолжаю")
+                        for words in (("input", "keyevent", "KEYCODE_WAKEUP"), ("wm", "dismiss-keyguard")):
+                            try:
+                                self.adb.shell(address, *words)
+                            except Problem:
+                                pass
+                    return
+            if time.monotonic() - began > 3:
+                tell("lost", "связь с телефоном оборвалась, жду его до %d минут" % (self.PATIENCE // 60))
+                if condition == "unauthorized":
+                    tell("asks", "телефон заново просит разрешить отладку. Поставь галочку «Всегда разрешать отладку с этого "
+                                 "компьютера» и нажми «Разрешить», тогда больше не спросит")
+                if clash:
+                    tell("clash", "связь рвёт вторая программа с другой версией adb на этом компьютере. Закрой её")
+        if self.where()[1] == "unauthorized":
+            raise explain("device unauthorized", "")
+        raise Problem("Связь с телефоном оборвалась и за %d минут не вернулась" % (self.PATIENCE // 60), True, lost=True)
+
+    def push(self, file, place, timeout=60):
+        """Copies a file to the phone. A big one takes a while, so it can be stopped on the way."""
+        for wait in (True, True, False):
+            process = self.adb.start("push", str(file), place, serial=self.serial, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            limit = time.monotonic() + timeout
+            said = None
+            while said is None:
+                try:
+                    said = process.communicate(timeout=0.5)[0].decode("utf-8", "replace")
+                except subprocess.TimeoutExpired:
+                    if self.stop.is_set() or time.monotonic() > limit:
+                        process.kill()
+                        process.communicate()
+                        if self.stop.is_set():
+                            raise Stopped
+                        raise Problem("Файл не скопировался на телефон за %d с" % timeout, True)
+            if not process.returncode:
+                return
+            problem = explain(said, "Не смог передать файл на телефон")
+            if not (problem.lost and self.where and wait):
+                raise problem
+            self.back(problem)
 
     def being_read(self):
         """Whether somebody already reads this phone's screen: a second reader would only kill the first."""
@@ -755,10 +863,22 @@ class Hands:
             pass
 
     def read(self):
-        return self.reader.read()
+        for wait in (True, True, False):
+            try:
+                return self.reader.read()
+            except Problem as problem:
+                if not (problem.lost and self.where and wait):
+                    raise
+                self.back(problem)
 
     def type(self, text):
-        return self.reader.type(text)
+        try:
+            return self.reader.type(text)
+        except Problem as problem:
+            if not (problem.lost and self.where):
+                raise
+            self.back(problem)
+            return False
 
     def tap(self, x, y):
         self.shell("input", "tap", int(x), int(y))
@@ -768,6 +888,11 @@ class Hands:
 
     def key(self, name):
         self.shell("input", "keyevent", "KEYCODE_" + name)
+
+    def hide_keyboard(self):
+        """Only when it is really there: otherwise the same key would leave the screen."""
+        if re.search(r"mInputShown=true", self.shell("dumpsys", "input_method")):
+            self.key("BACK")
 
     def open(self):
         try:

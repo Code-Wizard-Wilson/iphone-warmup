@@ -21,7 +21,9 @@ the and for of to in a an how with is are you your my we it this that be on at f
 EMPTY = SMALL | set("""рек реки рекомендации reels reel viral fyp explore trending instagram insta tiktok тикток fyp foryou foryoupage врек хочуврек подпишись подписывайтесь
 подписка ссылка профиль профиле шапке директ сохрани сохраняй лайк комментарий комментарии комментариях follow link bio
 save share комментировать отправить поделиться нравится оригинальное аудио original audio фото видео рилс photo video
-more перевод показать сегодня новый новая новое очень просто можно нужно будет было есть""".split())
+more перевод показать сегодня новый новая новое очень просто можно нужно будет было есть
+назад ago мин час часа часов дня дней день недели недель неделю месяц месяца просмотров просмотра views hours days weeks бесплатно
+бесплатный бесплатная бесплатные бесплатных free""".split())
 ENDINGS = sorted("""иями ями ами ого его ому ему ыми ими ов ев ей ой ый ий ая яя ое ее ые ие ым им ом ем ам ям ах ях ых их
 ую юю ью у ю а я о е ы и ь й""".split(), key=len, reverse=True)
 SURE, MAYBE = 0.6, 0.3
@@ -71,7 +73,9 @@ class Taste:
         self.record, self.topic, self.skip = record, topic, list(skip)
         record.setdefault("on", 0)
         record.setdefault("off", 0)
-        record.setdefault("words", {})  # root: [posts on the topic, posts off it, authors, how it was written]
+        words = record.setdefault("words", {})  # root: [posts on the topic, posts off it, authors, how it was written]
+        for key in [key for key, entry in words.items() if entry[3] in EMPTY]:
+            del words[key]  # learned before the word was known to say nothing
 
     def weight(self, key):
         """How much a learned word says by itself: 0, a little or enough."""

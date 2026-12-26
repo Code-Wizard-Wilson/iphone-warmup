@@ -261,6 +261,7 @@ function drawColumns() {
   $('none').hidden = phones.size > 0;
   $('none-text').textContent = unready.join('. ') || state.problem || 'Телефонов пока нет';
   const news = phones.size ? unready : [];
+  if (state.quarrel) news.push('Связь с телефоном рвёт другая программа на этом компьютере: у неё своя версия adb, и они выключают друг друга. Закрой Android Studio, scrcpy и всё, что работает с телефоном');
   if (state.missing) news.push('Постоянный режим включён и ждёт телефон' + (state.missing > 1 ? 'ы: ' + state.missing : '') + '. Когда он подключится, прогрев продолжится сам');
   $('waiting').hidden = !news.length; $('waiting').textContent = news.join('. ');
 }

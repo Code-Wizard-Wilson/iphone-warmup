@@ -21,6 +21,9 @@ from urllib.parse import urlparse
 from phone import Problem
 
 
+PIECE = 6 << 20  # the most bytes of a file that one request brings
+
+
 class Config:
     """Settings that outlive a restart. The key is in here, so the file is for its owner only."""
 
@@ -130,21 +133,29 @@ class Handler(BaseHTTPRequestHandler):
         return bool(origin) and origin in (self.headers.get("Host", "").lower(),
                                            self.headers.get("X-Forwarded-Host", "").lower())
 
+    def raw(self, path):
+        """Whether a request brings a piece of a file and not JSON."""
+        return False
+
     def do_POST(self):
         path = urlparse(self.path).path
+        raw_ = self.raw(path)
         try:
             size = int(self.headers.get("Content-Length", ""))
         except ValueError:
             size = -1
-        if not 0 <= size <= 100_000:
+        if not 0 <= size <= (PIECE if raw_ else 100_000):
             self.close_connection = True
             return self.answer(400, {"error": "Запрос не подходит"})
+        if raw_ and not self.inside():
+            self.close_connection = True
+            return self.answer(401, {"error": "Нужен ключ"})
         raw = self.rfile.read(size)
         if not self.from_here():
             return self.answer(403, {"error": "Запрос с чужой страницы"})
         try:
-            body = json.loads(raw or b"{}")
-            if not isinstance(body, dict):
+            body = raw if raw_ else json.loads(raw or b"{}")
+            if not raw_ and not isinstance(body, dict):
                 raise ValueError
         except ValueError:
             return self.answer(400, {"error": "Запрос не подходит"})

@@ -59,6 +59,7 @@
   #memory { margin-top: 22px; }
   textarea { width: 100%; min-height: 150px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; font: inherit; font-size: 16px; color: inherit; resize: vertical; }
   #slides { display: flex; gap: 8px; margin: 0 0 12px; padding-bottom: 8px; overflow-x: auto; }
+  #slides video { display: block; max-width: 100%; max-height: 320px; border-radius: 8px; background: #000; }
   #slides img { flex: none; width: 112px; aspect-ratio: 4 / 5; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
   pre { margin: 12px 0 0; padding: 12px; max-height: 340px; overflow: auto; border-radius: 10px; background: #f3eee3; font: 12px/1.6 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 
@@ -89,7 +90,7 @@
     <div class="tabs" role="tablist">
       <button role="tab" data-tab="hands" aria-selected="true">Управление</button>
       <button role="tab" data-tab="warm" aria-selected="false">Прогрев</button>
-      <button role="tab" data-tab="post" data-app="instagram" aria-selected="false">Карусель</button>
+      <button role="tab" data-tab="post" aria-selected="false">Выложить</button>
     </div>
 
     <p id="queue" class="soft" role="status" hidden></p>
@@ -183,19 +184,23 @@
     </div>
 
     <div class="card" data-panel="post" hidden>
-      <h2>Выложить карусель</h2>
+      <h2 id="post-title">Выложить пост</h2>
       <form id="posting">
-        <label><span>Какая</span><select id="carousel" style="width: 100%"></select></label>
+        <label><span>Что выложить</span><select id="carousel" style="width: 100%"></select></label>
+        <div class="row" style="margin-bottom: 12px">
+          <button type="button" id="add">Добавить видео</button><input type="file" id="file" accept="video/mp4,video/quicktime,.mp4,.mov,.m4v" hidden>
+          <span class="soft" id="adding" role="status"></span>
+        </div>
         <div id="slides" role="group" aria-label="Слайды" tabindex="0"></div>
         <p class="soft" id="posted" hidden></p>
-        <label><span>Подпись. Правки уйдут только в этот пост, <span id="letters"></span></span><textarea id="caption" maxlength="2200"></textarea></label>
+        <label><span>Подпись, <span id="letters"></span>. <span id="caption-how"></span></span><textarea id="caption" maxlength="2200"></textarea></label>
         <label class="tick" style="margin-bottom: 12px"><input type="checkbox" id="post-vpn"> Только при включённом VPN или прокси-приложении</label>
         <div class="row">
-          <button class="main" id="post-go" disabled>Выложить карусель</button>
+          <button class="main" id="post-go" disabled>Выложить</button>
           <button type="button" id="post-stop" disabled>Остановить</button>
         </div>
       </form>
-      <p class="soft" style="margin-top: 12px">Программа сама выберет Instagram Feed, вставит подпись и нажмёт «Поделиться». Пока идёт прогрев, выкладка не начнётся.</p>
+      <p class="soft" style="margin-top: 12px" id="post-how"></p>
       <p id="post-result" style="margin-top: 12px" hidden></p>
       <pre id="post-log" hidden></pre>
     </div>
@@ -265,7 +270,8 @@ function dress() {
   app = state.app;
   all('[data-app]').forEach((one) => { one.hidden = one.dataset.app !== app; });
   $('warm-title').textContent = 'Прогрев ' + state.title; $('open').textContent = 'Открыть ' + state.title; $('feed-name').textContent = app === 'tiktok' ? 'Рекомендации' : 'Лента';
-  if (app !== 'instagram' && !document.querySelector('[data-panel=post]').hidden) tab('warm');
+  $('post-title').textContent = 'Выложить в ' + state.title;
+  $('post-how').textContent = (app === 'tiktok' ? 'Программа откроет редактор TikTok, нажмёт «Далее», вставит подпись и нажмёт «Опубликовать». Кто увидит пост, TikTok помнит с прошлой публикации.' : 'Программа выберет Instagram Feed для карусели или Instagram Reels для видео, вставит подпись и нажмёт «Поделиться».') + ' Пока идёт прогрев, выкладка не начнётся.';
 }
 function render() {
   dress();
@@ -283,7 +289,8 @@ function render() {
   }
   report(state.warm, $('result'), $('log')); report(state.post, $('post-result'), $('post-log'));
   $('post-stop').disabled = !posting; $('post-go').disabled = warming || posting || state.busy || !serial || !chosen();
-  $('post-go').textContent = warming ? 'Сначала останови прогрев' : state.busy ? 'Экран занят' : 'Выложить карусель';
+  $('post-go').textContent = warming ? 'Сначала останови прогрев' : state.busy ? 'Экран занят' : !chosen() ? 'Выложить' : chosen().kind === 'video' ? 'Выложить видео' : 'Выложить карусель';
+  if (things.length && state.videos !== listed && !$('add').disabled && !document.querySelector('[data-panel=post]').hidden) carousel();
   const put = state.posted[$('carousel').value];
   $('posted').hidden = !put; $('posted').textContent = put ? 'Выкладывал с этого телефона ' + when(put, true) : '';
 
@@ -505,25 +512,35 @@ $('stop').onclick = () => press($('stop'), () => ask('api/stop', { what: 'warm' 
 $('forget').onclick = () => { if (confirm('Забыть просмотренные посты и выученные слова этого аккаунта? Счёт лайков за сегодня останется.')) press($('forget'), async () => { await ask('api/forget', {}); flash('Забыл, следующий прогон начнёт учиться заново'); }); };
 $('sees').onclick = () => press($('sees'), async () => save(new Blob([JSON.stringify(await ask('api/sees', {}), null, 1)], { type: 'application/json' }), 'screen.json'));
 
-// The carousel
+// What to put out: carousels and videos
 
-let carousels = [];
-const chosen = () => carousels.find((one) => one.name === $('carousel').value);
+let things = [], listed = null;
+const chosen = () => things.find((one) => one.name === $('carousel').value);
+const megabytes = (size) => Math.max(1, Math.round(size / 1e6)) + ' МБ';
 function letters() { $('letters').textContent = $('caption').value.length + ' из 2200 знаков'; }
 $('caption').oninput = letters;
-function list(found) {
-  const was = $('carousel').value;
-  carousels = found;
-  $('carousel').replaceChildren(...found.map((one) => { const option = document.createElement('option'); option.value = one.name; option.textContent = one.name.split('-')[0] + '. ' + one.title + ', слайдов ' + one.count; return option; }));
-  if (was) $('carousel').value = was;
+function list(found, choose) {
+  const was = choose || $('carousel').value;
+  things = found;
+  const group = (title, ones, text) => { const box = document.createElement('optgroup'); box.label = title; box.append(...ones.map((one) => { const option = document.createElement('option'); option.value = one.name; option.textContent = text(one); return option; })); return ones.length ? [box] : []; };
+  $('carousel').replaceChildren(...group('Видео', found.filter((one) => one.kind === 'video'), (one) => one.title + ', ' + megabytes(one.size)),
+    ...group('Карусели', found.filter((one) => one.kind === 'carousel'), (one) => one.name.split('-')[0] + '. ' + one.title + ', слайдов ' + one.count));
+  if (found.some((one) => one.name === was)) $('carousel').value = was;
 }
 async function pick() {
   const one = chosen();
   if (!one) return;
   $('caption').value = one.caption; letters();
+  $('caption-how').textContent = one.kind === 'video' ? 'Запомнится вместе с видео' : 'Правки уйдут только в этот пост';
+  if (one.kind === 'video') {
+    const video = document.createElement('video');
+    video.controls = video.muted = video.playsInline = true; video.preload = 'metadata'; video.src = 'video/' + encodeURIComponent(one.name) + '?' + one.mark;
+    $('slides').replaceChildren(video);
+    return;
+  }
   if (!one.slides) {
     $('slides').textContent = 'Рисую слайды, это несколько секунд';
-    try { list((await ask('api/draw', { name: one.name })).carousels); } catch (problem) { $('slides').textContent = problem.message; return; }
+    try { list((await ask('api/draw', { name: one.name })).things); } catch (problem) { $('slides').textContent = problem.message; return; }
     // Another one may have been picked meanwhile.
     if ($('carousel').value !== one.name) return;
   }
@@ -532,14 +549,46 @@ async function pick() {
 }
 $('carousel').onchange = async () => { await pick(); if (state) render(); };
 async function carousel() {
-  if (carousels.length) return;
-  try { list((await ask('api/carousels')).carousels); await pick(); if (state) render(); } catch (problem) { $('slides').textContent = problem.message; }
+  // The page of the other app, or a hand in the folder, may have added something.
+  const seen = state ? state.videos : null, was = $('carousel').value;
+  if (things.length && seen === listed) return;
+  listed = seen;
+  try { list((await ask('api/things')).things); if ($('carousel').value !== was || !was) await pick(); if (state) render(); } catch (problem) { listed = null; $('slides').textContent = problem.message; }
 }
+// In pieces: a tunnel does not let a big request through, and a broken connection costs one piece only.
+async function upload(file) {
+  const ticket = [...crypto.getRandomValues(new Uint8Array(8))].map((one) => one.toString(16).padStart(2, '0')).join(''), piece = 4 << 20;
+  for (let at = 0; ; at += piece) {
+    $('adding').textContent = 'Загружаю, ' + Math.floor(at / file.size * 100) + '%';
+    const where = 'api/video?' + new URLSearchParams({ ticket, name: file.name, at, size: file.size });
+    for (let left = 3; ; left--) {
+      try {
+        const answer = await fetch(where, { method: 'POST', body: file.slice(at, at + piece) }), said = await answer.json().catch(() => ({}));
+        if (answer.ok && said.name) return said;
+        if (answer.ok) break;
+        const problem = new Error(said.error || 'Видео не загрузилось'); problem.final = !!said.error; throw problem;
+      } catch (problem) {
+        if (problem.final || !left) throw problem.final ? problem : new Error('Связь прервалась, видео не загрузилось');
+        await new Promise((go) => setTimeout(go, 2000));
+      }
+    }
+  }
+}
+$('add').onclick = () => $('file').click();
+$('file').onchange = async () => {
+  const file = $('file').files[0];
+  $('file').value = '';
+  if (!file) return;
+  if (!file.size) { $('adding').textContent = 'Файл пустой'; return; }
+  $('add').disabled = true;
+  try { const said = await upload(file); list(said.things, said.name); await pick(); $('adding').textContent = 'Добавил «' + said.name + '»'; if (state) render(); } catch (problem) { $('adding').textContent = problem.message; }
+  $('add').disabled = false;
+};
 $('post-vpn').checked = kept_('post-vpn') === '1';
 $('posting').onsubmit = (event) => {
   event.preventDefault();
   const name = $('carousel').value, before = state.posted[name];
-  if (before && !confirm('Эту карусель уже выкладывал ' + when(before, true) + '. Выложить ещё раз?')) return;
+  if (before && !confirm('Это уже выкладывал ' + when(before, true) + '. Выложить ещё раз?')) return;
   keep('post-vpn', $('post-vpn').checked ? '1' : '0');
   press($('post-go'), () => ask('api/post', { name, caption: $('caption').value, need_vpn: $('post-vpn').checked }));
 };

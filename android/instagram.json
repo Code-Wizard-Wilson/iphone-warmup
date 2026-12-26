@@ -27,10 +27,11 @@
     "login": ["забыли пароль?", "forgot password?"],
     "refuse": ["не сейчас", "not now", "не разрешать", "запретить", "запретить доступ", "don't allow", "deny", "skip", "пропустить"],
     "next": ["далее"],
-    "new_post": ["новая публикация"],
+    "new_post": ["новая публикация", "новое видео reels"],
     "caption_screen": ["подпись"],
     "caption_done": ["ок", "ok"],
     "publish": ["поделиться"],
-    "to_feed": ["feed"]
+    "to_feed": ["feed"],
+    "to_reels": ["reels"]
   }
 }
