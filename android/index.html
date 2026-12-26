@@ -144,18 +144,24 @@
     <div class="card" data-panel="warm" hidden>
       <h2>Прогрев Instagram</h2>
       <form id="run">
-        <label class="tick"><input type="radio" name="mode" value="upto" checked> Случайно, до числа</label>
+        <label class="tick"><input type="radio" name="mode" value="auto" checked> Сам решает, по времени</label>
+        <label class="tick"><input type="radio" name="mode" value="upto"> Случайно, до числа</label>
         <label class="tick"><input type="radio" name="mode" value="exact"> Свои числа</label>
-        <div class="row" style="margin-top: 8px">
+        <label data-mode="auto" style="margin-top: 8px"><span>Сколько минут</span><input type="number" id="minutes" min="1" max="120" value="10"></label>
+        <div class="row" data-mode="numbers" style="margin-top: 8px" hidden>
           <label><span>Лента</span><input type="number" id="feed" min="0" max="100" value="5"></label>
           <label><span>Рилсы</span><input type="number" id="reels" min="0" max="100" value="5"></label>
           <label><span>Поиск</span><input type="number" id="search" min="0" max="100" value="5"></label>
         </div>
-        <label><span>Слова поиска, на любом языке</span><input type="text" id="query" value="нейросети" maxlength="100"></label>
+        <label><span>Что искать. Несколько запросов через запятую</span><input type="text" id="query" value="нейросети" maxlength="300"></label>
         <label class="tick"><input type="radio" name="likes" value="topic" checked> Лайкать по теме</label>
         <label class="tick"><input type="radio" name="likes" value="third"> Лайкать каждый третий</label>
         <label style="margin-top: 8px"><span>Слова темы. Пусто: берутся слова поиска</span><input type="text" id="topic" maxlength="300"></label>
-        <label><span>Лайков за прогон не больше</span><input type="number" id="max" min="0" max="100" value="10"></label>
+        <label><span>Не лайкать, если есть слова. Необязательно</span><input type="text" id="skip" maxlength="300"></label>
+        <div class="row">
+          <label><span>Лайков за прогон не больше</span><input type="number" id="max" min="0" max="100" value="10"></label>
+          <label><span>Лайков за день не больше</span><input type="number" id="day" min="0" max="200" value="30"></label>
+        </div>
         <label class="tick" style="margin-bottom: 12px"><input type="checkbox" id="vpn"> Только при включённом VPN или прокси-приложении</label>
         <div class="row">
           <button class="main" id="go">Запустить</button>
@@ -164,6 +170,13 @@
       </form>
       <p id="result" style="margin-top: 12px" hidden></p>
       <pre id="log" hidden></pre>
+      <div id="memory" hidden>
+        <h2>Чему научился</h2>
+        <p id="learned-history"></p>
+        <p id="learned-words"></p>
+        <p class="soft" id="liked-today"></p>
+        <button id="forget">Забыть и учиться заново</button>
+      </div>
       <h2>Если сбилось</h2>
       <p class="soft">Файл покажет, какие кнопки и тексты программа нашла на экране. В нём всё, что сейчас на экране, поэтому сначала открой обычный пост.</p>
       <button id="sees">Что видит программа</button>
@@ -312,6 +325,15 @@ function render() {
     $('result').textContent = job.result; $('result').className = job.state === 'failed' ? 'bad' : '';
     const log = $('log'), text = job.lines.join('\n');
     if (log.textContent !== text) { const low = log.scrollHeight - log.scrollTop - log.clientHeight < 30; log.textContent = text; if (low) log.scrollTop = log.scrollHeight; }
+  }
+
+  const memory = phone && phone.memory;
+  $('memory').hidden = !memory || memory.topic == null;
+  if (memory) {
+    $('learned-history').textContent = memory.history.length ? 'Постов по теме в ленте и рилсах, по прогонам: ' + memory.history.map((one) => one + '%').join(', ') : 'Доля темы в ленте и рилсах появится после первого прогона';
+    $('learned-words').textContent = memory.learned.length ? 'Слова, которые идут с темой: ' + memory.learned.join(', ') : 'Слов, которые идут с темой, пока нет: нужно больше постов';
+    $('liked-today').textContent = 'Лайков сегодня: ' + memory.liked_today;
+    $('forget').disabled = running;
   }
 
   const tunnel = state.tunnel;
@@ -496,7 +518,7 @@ $('shot').onclick = () => { if (gotFrame) screen_.toBlob((blob) => save(blob, 'p
 function tab(name) { all('[data-tab]').forEach((one) => one.setAttribute('aria-selected', one.dataset.tab === name)); all('[data-panel]').forEach((one) => { one.hidden = one.dataset.panel !== name; }); }
 all('[data-tab]').forEach((one) => { one.onclick = () => tab(one.dataset.tab); });
 
-const fields = ['feed', 'reels', 'search', 'query', 'topic', 'max'];
+const fields = ['minutes', 'feed', 'reels', 'search', 'query', 'topic', 'skip', 'max', 'day'];
 const picked = (name) => document.querySelector('input[name=' + name + ']:checked').value;
 try {
   const kept = JSON.parse(localStorage.getItem('run') || '{}');
@@ -504,13 +526,18 @@ try {
   $('vpn').checked = !!kept.vpn;
   ['mode', 'likes'].forEach((name) => { const one = document.querySelector('input[name=' + name + '][value="' + kept[name] + '"]'); if (one) one.checked = true; });
 } catch { /* an old or broken record */ }
+function modes() { all('[data-mode]').forEach((one) => { one.hidden = (one.dataset.mode === 'auto') !== (picked('mode') === 'auto'); }); }
+all('input[name=mode]').forEach((one) => { one.onchange = modes; }); modes();
 $('run').onsubmit = (event) => {
   event.preventDefault();
   localStorage.setItem('run', JSON.stringify({ ...Object.fromEntries(fields.map((id) => [id, $(id).value])), vpn: $('vpn').checked, mode: picked('mode'), likes: picked('likes') }));
-  const count = (id) => { const top = Math.max(0, Math.floor(+$(id).value || 0)); return picked('mode') === 'exact' || !top ? top : 1 + Math.floor(Math.random() * top); };
-  press($('go'), () => ask('/api/start', { serial, feed: count('feed'), reels: count('reels'), search: count('search'), query: $('query').value, topic: $('topic').value, likes: picked('likes'), max_likes: Math.max(0, Math.floor(+$('max').value || 0)), need_vpn: $('vpn').checked }));
+  const whole = (id) => Math.max(0, Math.floor(+$(id).value || 0));
+  const count = (id) => { const top = whole(id); return picked('mode') === 'exact' || !top ? top : 1 + Math.floor(Math.random() * top); };
+  const much = picked('mode') === 'auto' ? { minutes: whole('minutes') || 1 } : { feed: count('feed'), reels: count('reels'), search: count('search') };
+  press($('go'), () => ask('/api/start', { serial, ...much, query: $('query').value, topic: $('topic').value, skip: $('skip').value, likes: picked('likes'), max_likes: whole('max'), day_likes: whole('day'), need_vpn: $('vpn').checked }));
 };
 $('stop').onclick = () => press($('stop'), () => ask('/api/stop', { serial }));
+$('forget').onclick = () => { if (confirm('Забыть просмотренные посты и выученные слова этого телефона? Счёт лайков за сегодня останется.')) press($('forget'), async () => { await ask('/api/forget', { serial }); flash('Забыл, следующий прогон начнёт учиться заново'); }); };
 $('sees').onclick = () => press($('sees'), async () => save(new Blob([JSON.stringify(await ask('/api/sees', { serial }), null, 1)], { type: 'application/json' }), 'screen.json'));
 
 $('pair').onsubmit = (event) => { event.preventDefault(); press(event.submitter, async () => flash((await ask('/api/pair', { address: $('pair-address').value, code: $('pair-code').value })).text)); };

@@ -28,10 +28,12 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from instagram import Hands, Run, Stopped, topic_words
+from instagram import Hands, Run, Stopped
 from phone import HERE, QUIET, Adb, Mirror, Problem, Reader, explain, find_adb, place
+from taste import Memory, phrases, topic_words
 
 CONFIG = os.path.join(HERE, "config.json")
+MEMORY = os.path.join(HERE, "memory.json")
 COOKIE = "warmup"
 
 
@@ -188,15 +190,15 @@ class Tunnel:
 class Job:
     """A run on one phone, with its log."""
 
-    def __init__(self, adb, serial, plan):
+    def __init__(self, adb, serial, plan, diary):
         self.lines = deque(maxlen=500)
         self.stop = threading.Event()
         self.state = "running"
         self.result = ""
         self.reader = Reader(adb, serial)
         self.hands = Hands(adb, serial, self.reader)
-        self.run = Run(self.hands, plan, self.log, self.stop)
-        self.plan = plan
+        self.run = Run(self.hands, plan, self.log, self.stop, diary)
+        self.plan, self.diary = plan, diary
         self.thread = threading.Thread(target=self._work, daemon=True)
         self.thread.start()
 
@@ -205,7 +207,8 @@ class Job:
 
     def _work(self):
         plan = self.plan
-        self.log("старт: лента %d, рилсы %d, поиск %d" % (plan["feed"], plan["reels"], plan["search"]))
+        self.log("старт: сам решаю, %d мин" % plan["minutes"] if plan["minutes"]
+                 else "старт: лента %d, рилсы %d, поиск %d" % (plan["feed"], plan["reels"], plan["search"]))
         self.log("лайки по теме: %s, не больше %d" % (", ".join(plan["topic"]), plan["max_likes"]) if plan["by_topic"]
                  else "лайк на каждый третий, не больше %d" % plan["max_likes"])
         state, result = "failed", ""
@@ -226,6 +229,11 @@ class Job:
             result = "Ошибка в программе: %s" % problem
             self.log("СТОП: " + result)
         self.reader.close()
+        try:
+            self.diary.finish(self.run.counts, self.run.liked)
+            self.diary.memory.save()
+        except OSError as problem:
+            self.log("память не сохранилась: %s" % problem)
         self.result, self.state = result, state
 
     def about(self):
@@ -242,6 +250,8 @@ class Keeper:
         self.lock = threading.Lock()
         self.asking = threading.Lock()
         self.mirrors, self.jobs = {}, {}
+        self.memory = Memory(MEMORY)
+        self.names = {}
         self.sockets = set()
         self.phones, self.phones_at, self.phones_problem = [], 0, ""
 
@@ -274,9 +284,22 @@ class Keeper:
         phones = []
         for phone in self.devices():
             job = self.jobs.get(phone["serial"])
-            phones.append(dict(phone, job=job.about() if job else None))
+            phones.append(dict(phone, job=job.about() if job else None, memory=self.remembered(phone)))
         return {"phones": phones, "problem": self.phones_problem, "tunnel": self.tunnel.about(),
                 "local_key": self.door.key}
+
+    def diary(self, serial):
+        if serial not in self.names:
+            self.names[serial] = Hands(self.adb, serial, None).identity()
+        return self.memory.diary(self.names[serial])
+
+    def remembered(self, phone):
+        if phone["state"] != "device":
+            return None
+        try:
+            return self.diary(phone["serial"]).about()
+        except Problem:
+            return None
 
     def begin(self, serial, body):
         def count(name, most, least=0):
@@ -284,20 +307,27 @@ class Keeper:
             if isinstance(value, bool) or not isinstance(value, int) or not least <= value <= most:
                 raise Problem("Число «%s» должно быть от %d до %d" % (name, least, most))
             return value
-        query = " ".join(str(body.get("query") or "").split())[:100]
+        query = str(body.get("query") or "")[:300]
         topic = topic_words(str(body.get("topic") or "")[:300]) or topic_words(query)
-        plan = {"feed": count("feed", 100), "reels": count("reels", 100), "search": count("search", 100),
-                "max_likes": count("max_likes", 100), "query": query, "topic": topic,
+        plan = {"minutes": count("minutes", 120), "feed": count("feed", 100), "reels": count("reels", 100),
+                "search": count("search", 100), "max_likes": count("max_likes", 100),
+                "day_likes": count("day_likes", 200) if "day_likes" in body else 200,
+                "queries": phrases(query), "topic": topic, "skip": topic_words(str(body.get("skip") or "")[:300]),
                 "by_topic": body.get("likes") != "third" and bool(topic), "need_vpn": bool(body.get("need_vpn"))}
-        if not plan["feed"] + plan["reels"] + plan["search"]:
+        if plan["minutes"] and not topic:
+            raise Problem("Впиши тему или слова поиска, иначе решать не по чему")
+        if not plan["minutes"] + plan["feed"] + plan["reels"] + plan["search"]:
             raise Problem("Все числа по нулям, смотреть нечего")
-        if plan["search"] and not query:
+        if plan["search"] and not plan["queries"]:
             raise Problem("Впиши слова поиска или поставь поиску ноль")
+        diary = self.diary(serial)
         with self.lock:
             job = self.jobs.get(serial)
             if job and job.state == "running":
                 raise Problem("На этом телефоне прогон уже идёт")
-            self.jobs[serial] = Job(self.adb, serial, plan)
+            if any(one.state == "running" and one.diary.record is diary.record for one in self.jobs.values()):
+                raise Problem("Этот телефон подключён и кабелем, и по Wi-Fi. На другом подключении прогон уже идёт")
+            self.jobs[serial] = Job(self.adb, serial, plan, diary)
 
     def unplug(self, serial):
         """From the cable to Wi-Fi."""
@@ -610,6 +640,13 @@ class Handler(BaseHTTPRequestHandler):
             job = KEEPER.jobs.get(serial)
             if job:
                 job.stop.set()
+            return {}
+        if path == "/api/forget":
+            job = KEEPER.jobs.get(serial)
+            if job and job.state == "running":
+                raise Problem("Идёт прогон. Останови его, потом забывай")
+            KEEPER.diary(serial).forget()
+            KEEPER.memory.save()
             return {}
         if path == "/api/sees":
             return KEEPER.what_it_sees(serial)

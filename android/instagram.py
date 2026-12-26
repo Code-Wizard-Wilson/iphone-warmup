@@ -10,6 +10,7 @@ import re
 import time
 
 from phone import HERE, Problem, plain
+from taste import MAYBE, SURE, split_time, watching, words_of
 
 with open(os.path.join(HERE, "instagram.json"), encoding="utf-8") as file:
     KNOWN = json.load(file)
@@ -17,8 +18,6 @@ IDS = {name: set(values) for name, values in KNOWN["ids"].items()}
 WORDS = {name: [plain(value) for value in values] for name, values in KNOWN["words"].items()}
 PACKAGE = KNOWN["package"]
 NAMES = {"feed": "лента", "reels": "рилсы", "search": "поиск"}
-EMPTY = {"и", "в", "во", "на", "с", "со", "к", "о", "об", "по", "из", "за", "для", "от", "до", "не", "как",
-         "что", "это", "или", "the", "and", "for", "of", "to", "in", "a", "how", "with"}
 
 
 class Stopped(Exception):
@@ -27,27 +26,6 @@ class Stopped(Exception):
 
 class Limited(Problem):
     """Instagram itself asked to stop."""
-
-
-def words_of(text):
-    return re.findall(r"[^\W_]+", plain(text))
-
-
-def topic_words(text):
-    return list(dict.fromkeys(word for word in words_of(text) if word not in EMPTY))
-
-
-def match(words, topic):
-    """The first topic word that is there. Endings may differ: «нейросети» finds «нейросетью»."""
-    for word in topic:
-        slack = 2 if len(word) >= 7 else 1 if len(word) >= 5 else 0
-        for seen in words:
-            if len(word) < 4:
-                if seen == word:
-                    return word
-            elif len(seen) <= len(word) + 4 and len(os.path.commonprefix([seen, word])) >= len(word) - slack:
-                return word
-    return None
 
 
 class Post:
@@ -60,22 +38,26 @@ class Post:
         texts = [value for node in nodes for value in (node.text, node.desc) if value]
         self.words = [word for text in texts for word in words_of(text)]
         self.author = author
+        self.name = plain(author.text or author.desc) if author else ""
         self.ad = any(part in WORDS["ad"] for node in nodes for word in node.words for part in re.split(r"\s*[·•|]\s*", word))
         self.liked = like.on or any(word in WORDS["liked"] for word in like.words)
         # Counters, timers and the like button change on their own. Letters of the longest texts do not.
-        name = plain(author.text or author.desc) if author else ""
         own = [plain(text) for text in texts if plain(text) not in WORDS["like"] + WORDS["liked"]]
         steady = sorted({re.sub(r"[\d\W_]+", " ", text).strip() for text in own}, key=lambda text: (-len(text), text))
-        self.key = (name, tuple(steady[:3]))
+        self.key = (self.name, tuple(steady[:3]))
 
 
 class Run:
-    def __init__(self, phone, plan, log, stop):
-        """phone is a Hands object, plan is a dict, log takes a line, stop is an Event."""
-        self.phone, self.plan, self.log, self.stop = phone, plan, log, stop
-        self.seen = self.on_topic = self.liked = self.missed = self.ads = 0
+    def __init__(self, phone, plan, log, stop, diary):
+        """phone is a Hands object, plan is a dict, log takes a line, stop is an Event, diary remembers."""
+        self.phone, self.plan, self.log, self.stop, self.diary = phone, plan, log, stop, diary
+        self.taste = diary.taste(plan["topic"], plan["skip"])
+        self.counts = {place: [0, 0] for place in NAMES}  # posts on the topic, posts
+        self.liked = self.missed = self.ads = 0
         self.likes_off = self.restarted = False
         self.since_check = 0
+        self.began = time.monotonic()
+        self.goal = plan["feed"] + plan["reels"] + plan["search"]
 
     # Small steps
 
@@ -182,12 +164,35 @@ class Run:
         post.below = below[0].top if below else None
         return post
 
-    def like(self, name, post, why):
+    @property
+    def seen(self):
+        return sum(seen for _, seen in self.counts.values())
+
+    def progress(self):
+        """How much of the run is behind, 0..1."""
+        if self.plan["minutes"]:
+            return min(1, (time.monotonic() - self.began) / (self.plan["minutes"] * 60))
+        return min(1, self.seen / self.goal)
+
+    def why_not(self, post, score):
+        """A reason to leave the post without a like, or None."""
         if post.liked:
-            self.log("%s: %s, уже с лайком" % (name, why))
-            return
+            return "уже с лайком"
         if self.likes_off or self.liked >= self.plan["max_likes"]:
-            self.log("%s: %s, без лайка" % (name, why))
+            return "без лайка"
+        if self.diary.today()["liked"] >= self.plan["day_likes"]:
+            return "без лайка, на сегодня хватит"
+        if not self.diary.may_like(post.name):
+            return "без лайка, автора сегодня уже лайкал"
+        # The likes are spread over the run. Only a post that is clearly the best may jump the queue.
+        if self.plan["by_topic"] and score < 1.5 and self.liked >= self.plan["max_likes"] * (self.progress() + 0.25):
+            return "без лайка, берегу на потом"
+        return None
+
+    def like(self, name, post, why, score):
+        excuse = self.why_not(post, score)
+        if excuse:
+            self.log("%s: %s, %s" % (name, why, excuse))
             return
         self.tap(post.like)
         for wait in (0.7, 1.2):
@@ -196,6 +201,7 @@ class Run:
             if after and after.liked:
                 self.liked += 1
                 self.missed = 0
+                self.diary.liked(post.name)
                 self.log("%s: %s, лайк" % (name, why))
                 if self.liked == self.plan["max_likes"]:
                     self.log("лайков уже %d, это предел, дальше только смотрю" % self.liked)
@@ -207,13 +213,13 @@ class Run:
             self.likes_off = True
             self.log("три лайка подряд не встали, дальше только смотрю")
 
-    def collect(self, place, goal):
-        """Goes through the posts. False when it ended before the goal."""
+    def collect(self, place, goal, until=None):
+        """Goes through the posts. False when it ended before the goal. until is a moment to stop at."""
         name = NAMES[place]
-        got = stuck = ads = blind = 0
+        got = stuck = ads = blind = old = 0
         last = None
         signed = False
-        while got < goal:
+        while got < goal and not (until and time.monotonic() >= until):
             nodes = self.look()
             post = self.post(nodes)
             signed = signed or any(node.id in IDS["author"] for node in nodes)
@@ -258,30 +264,46 @@ class Run:
                 self.rest(0.5, 1)
                 self.next(post)
                 continue
+            if self.diary.seen_before(post.key):
+                old += 1
+                if old == 1:
+                    self.log("%s: это уже видел раньше, листаю дальше" % name)
+                if old > goal + 12:
+                    self.log("%s: новых постов нет, посмотрел %d из %d" % (name, got, goal))
+                    return False
+                self.rest(0.4, 0.9)
+                self.next(post)
+                continue
             got += 1
-            self.seen += 1
-            title = "%s %d" % (name, got)
-            found = match(post.words, self.plan["topic"])
-            if found:
-                self.on_topic += 1
+            count = self.counts[place]
+            count[1] += 1
+            title = "%s %d" % (name, count[1])
+            # Everything in search is close to the topic already, the caption may just not say so.
+            score, why = self.taste.judge(post.words, MAYBE if place == "search" else 0)
+            if score >= SURE:
+                count[0] += 1
+            with self.diary.lock:
+                self.diary.today()["seen"] += 1
+                self.taste.learn(post.words, post.name, place == "search")
             third = got % 3 == 0
-            why = None
-            if self.plan["by_topic"]:
-                # Everything in search is close to the topic already, the caption may just not say so.
-                why = "по теме «%s»" % found if found else "третий в поиске" if place == "search" and third else None
-            elif third:
-                why = "третий"
+            if not self.plan["by_topic"]:
+                wanted, why = third, "третий" if third else "не третий"
+            elif score < SURE and place == "search" and third and score > 0:
+                wanted, why = True, "третий в поиске"
+            else:
+                wanted = score >= SURE
             # Watching to the end is a stronger sign of interest than a like.
-            self.rest(4, 7) if found else self.rest(1.2, 2.4)
-            if why:
+            self.rest(*watching(score, post.words))
+            if wanted:
                 # The post is looked at again: in these seconds the screen may have moved.
                 now = self.post(self.look())
                 if now and now.key == post.key:
-                    self.like(title, now, why)
+                    self.like(title, now, why, score)
                 else:
                     self.log("%s: %s, пост сменился сам, без лайка" % (title, why))
             else:
-                self.log("%s: %s" % (title, "не по теме" if self.plan["by_topic"] else "не третий"))
+                self.log("%s: %s" % (title, why))
+            self.diary.keep()
             self.check_vpn()
             self.next(post)
         return True
@@ -312,9 +334,18 @@ class Run:
 
     # Search
 
+    def query(self):
+        """The person's searches in turn, then the first of them with a word that turned out to go with the topic."""
+        known = self.plan["queries"]
+        # A learned word alone would lead away: «бизнес» is not «нейросети бизнес».
+        learned = ["%s %s" % (known[0], word) for word in self.taste.learned(SURE)
+                   if word not in words_of(" ".join(known))][:2] if self.plan["by_topic"] else []
+        options = known + learned
+        return options[self.diary.turn(len(options))]
+
     def open_search(self):
         """Types the words and opens the first result. False when that did not work out."""
-        query = self.plan["query"]
+        query = self.query()
         self.log("поиск: " + query)
         self.tab("search")
         field = self.find(self.look(), "field")
@@ -384,23 +415,71 @@ class Run:
         if self.plan["need_vpn"]:
             self.require_vpn()
             self.log("VPN на телефоне включён")
+        left = self.plan["day_likes"] - self.diary.today()["liked"]
+        if left < self.plan["max_likes"]:
+            self.log("сегодня можно ещё лайков: %d" % max(0, left))
         self.log("открываю Instagram")
         self.enter()
+        whole = self.wander() if self.plan["minutes"] else self.by_numbers()
+        # A reel left open keeps playing, so the run ends on the feed.
+        self.tab("feed")
+        self.log("ушёл на ленту")
+        return whole
+
+    def by_numbers(self):
         whole = True
         for place in ("feed", "reels"):
             if self.plan[place]:
                 self.log(NAMES[place])
                 self.tab(place)
                 whole = self.collect(place, self.plan[place]) and whole
-        if self.plan["search"]:
-            whole = self.open_search() and self.collect("search", self.plan["search"]) and whole
-        # A reel left open keeps playing, so the run ends on the feed.
-        self.tab("feed")
-        self.log("ушёл на ленту")
+        left = self.plan["search"]
+        # Several searches share the number, at least four posts each.
+        parts = max(1, min(len(self.plan["queries"]), left // 4)) if left else 0
+        for part in range(parts, 0, -1):
+            goal = left // part
+            left -= goal
+            whole = self.open_search() and self.collect("search", goal) and whole
         return whole
 
+    def wander(self):
+        """Spends the given minutes where they do the most for the topic."""
+        until = self.began + self.plan["minutes"] * 60
+        can = {"feed", "reels"} | ({"search"} if self.plan["queries"] else set())
+        blocks = {place: 0 for place in NAMES}
+        whole = True
+        here = None
+        while can and time.monotonic() < until:
+            shares = {place: self.share(place) for place in ("feed", "reels")}
+            place = split_time(shares, blocks, can)
+            if place != here or place == "search":
+                self.log("%s. Темы пока: лента %d%%, рилсы %d%%" % (NAMES[place], shares["feed"] * 100, shares["reels"] * 100))
+                if place != "search":
+                    self.tab(place)
+            here = place
+            blocks[place] += 1
+            if (place == "search" and not self.open_search()) or not self.collect(place, random.randint(4, 7), until):
+                # Once more later would only waste the time.
+                can.discard(place)
+                here = None
+                whole = False
+        return whole
+
+    def share(self, place):
+        """How much of the topic is here: this run, with the last ones as a starting point."""
+        on, seen = self.counts[place]
+        before = self.diary.share(place)
+        return (on + (0.2 if before is None else before) * 4) / (seen + 4)
+
     def total(self, head):
-        self.log("%s: посмотрел %d, по теме %d, лайков %d, рекламы %d" % (head, self.seen, self.on_topic, self.liked, self.ads))
+        on = sum(on for on, _ in self.counts.values())
+        self.log("%s: посмотрел %d, по теме %d, лайков %d, рекламы %d" % (head, self.seen, on, self.liked, self.ads))
+        parts = ["%s %d из %d" % (NAMES[place], *count) for place, count in self.counts.items() if count[1]]
+        if parts and self.plan["by_topic"]:
+            self.log("по теме: " + ", ".join(parts))
+        words = self.taste.learned()
+        if words:
+            self.log("слова, которые идут с темой: " + ", ".join(words[:8]))
 
 
 class Hands:
@@ -420,6 +499,10 @@ class Hands:
                 if not again or not wait:
                     raise
             time.sleep(wait)
+
+    def identity(self):
+        """The same phone has different names in adb over the cable and over Wi-Fi."""
+        return self.shell("getprop", "ro.serialno").strip() or self.serial
 
     def prepare(self):
         found = re.findall(r"size: (\d+)x(\d+)", self.shell("wm", "size"))
