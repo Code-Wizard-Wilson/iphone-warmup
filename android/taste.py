@@ -18,7 +18,7 @@ SMALL = set("""и в во на с со к ко о об по из за для о�
 если уже еще все всё вот мы вы ты он она они мой моя мои твой ваш наш его ее их меня тебя вам нам мне себя свой который
 the and for of to in a an how with is are you your my we it this that be on at from or not do can just all so if by""".split())
 # Words that are under any post, so they say nothing about it.
-EMPTY = SMALL | set("""рек реки рекомендации reels reel viral fyp explore trending instagram insta подпишись подписывайтесь
+EMPTY = SMALL | set("""рек реки рекомендации reels reel viral fyp explore trending instagram insta tiktok тикток fyp foryou foryoupage врек хочуврек подпишись подписывайтесь
 подписка ссылка профиль профиле шапке директ сохрани сохраняй лайк комментарий комментарии комментариях follow link bio
 save share комментировать отправить поделиться нравится оригинальное аудио original audio фото видео рилс photo video
 more перевод показать сегодня новый новая новое очень просто можно нужно будет было есть""".split())
@@ -277,10 +277,10 @@ def watching(score, words):
 
 
 def split_time(shares, blocks, can):
-    """Where to go next. The less the topic shows up at home, the more is left to search."""
-    home = sum(shares[place] for place in ("feed", "reels")) / 2
+    """Where to go next. The less the topic shows up at home, the more is left to search. shares are of every place but it."""
+    home = sum(shares.values()) / len(shares)
     search = max(0.1, min(0.5, 0.6 - home))
-    want = {"feed": (1 - search) / 2, "reels": (1 - search) / 2, "search": search}
+    want = dict({place: (1 - search) / len(shares) for place in shares}, search=search)
     total = sum(blocks.values()) + 1
-    return max((place for place in ("feed", "reels", "search") if place in can),
+    return max((place for place in want if place in can),
                key=lambda place: want[place] / math.fsum(want[one] for one in can) * total - blocks[place])

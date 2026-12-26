@@ -1,5 +1,7 @@
 {
-  "package": "com.instagram.android",
+  "title": "Instagram",
+  "packages": ["com.instagram.android"],
+  "places": {"feed": "лента", "reels": "рилсы", "search": "поиск"},
   "sheets": ["android", "com.android.intentresolver"],
   "ids": {
     "feed": ["feed_tab"],

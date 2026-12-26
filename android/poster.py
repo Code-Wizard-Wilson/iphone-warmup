@@ -8,13 +8,16 @@ import re
 import sys
 import time
 
-from instagram import IDS, PACKAGE, SHEETS, WORDS, NeedsPerson, Stopped, Walker
+from apps import INSTAGRAM
+from instagram import NeedsPerson, Stopped, Walker
 from phone import HERE, Problem, hold, plain
 
 PROMO = os.path.join(os.path.dirname(HERE), "promo")
 sys.path.append(PROMO)
 import make  # noqa: E402
 
+IDS, WORDS, SHEETS = INSTAGRAM.ids, INSTAGRAM.words, INSTAGRAM.sheets
+PACKAGE = INSTAGRAM.packages[0]
 ALBUM = "/sdcard/Pictures/ipquay"
 JAR = "/data/local/tmp/promo-share.jar"
 IMAGES = "content://media/external/images/media"
@@ -93,7 +96,7 @@ class Posting(Walker):
         self.log("копирую слайды на телефон: %d" % len(slides))
         pictures = self.copy(slides)
         # An editor that was left open would come up with its old pictures.
-        self.phone.close(PACKAGE)
+        self.phone.close()
         self.rest(0.5)
         self.share(pictures)
         try:

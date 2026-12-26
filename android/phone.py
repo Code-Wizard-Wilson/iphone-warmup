@@ -135,26 +135,30 @@ class Adb:
             name += "-" + hashlib.sha1(own.encode("ascii")).hexdigest()[:6]
         return number, name
 
-    def clones(self, serial, package):
-        """{Android user: title} of the copies of an app besides the main one.
+    def apps(self, serial):
+        """{Android user: (title, packages)}: None for the main one, the others are where copies of apps live.
 
         The phone's own app cloner and a work profile keep a copy in a user that belongs to the main one and shares its
         screen. A user for another person has a screen of its own and does not count.
         """
+        def packages(user):
+            lines = self.shell(serial, "pm", "list", "packages", "--user", user, timeout=8).splitlines()
+            return {line.strip()[8:] for line in lines if line.startswith("package:")}
         main = self.shell(serial, "am", "get-current-user", timeout=5).strip()
-        found = {}
+        found = {None: ("", packages(main))}
+        titles = []
         users = re.findall(r"UserInfo\{(\d+):.*:([0-9a-fA-F]+)\}\s+running", self.shell(serial, "pm", "list", "users", timeout=5))
         for user, flags in users:
             work = bool(int(flags, 16) & 0x20)
             if user == main or not (work or int(flags, 16) & 0x1000 or user == "999"):
                 continue
             try:
-                has = self.shell(serial, "pm", "list", "packages", "--user", user, package, timeout=5).splitlines()
+                has = packages(user)
             except Problem:
                 continue  # a locked folder, or a phone that keeps its clones to itself
-            if "package:" + package in [line.strip() for line in has]:
-                title = "Рабочий профиль" if work and user != "999" else "Клон"
-                found[int(user)] = title + " " + user if title in found.values() else title
+            title = "рабочий профиль" if work and user != "999" else "клон"
+            found[int(user)] = (title + " " + user if title in titles else title, has)
+            titles.append(title)
         return found
 
     def address(self, serial):

@@ -120,13 +120,15 @@
         <label style="flex-basis: 170px"><span>Адрес с основного экрана отладки</span><input type="text" id="address" placeholder="192.168.1.5:41234" autocomplete="off"></label>
         <button style="margin-bottom: 10px">Подключить</button>
       </form>
-      <h2>Несколько Instagram на одном телефоне</h2>
+      <h2>TikTok</h2>
+      <p class="soft">Установи TikTok на телефон и войди в аккаунт. До полминуты, и над экраном этого телефона появятся кнопки «Instagram» и «TikTok».</p>
+      <h2>Второй аккаунт на том же телефоне</h2>
       <ol>
-        <li>На телефоне: Настройки, в поиске «Клонирование приложений» или App Cloner, включи Instagram</li>
+        <li>На телефоне: Настройки, в поиске «Клонирование приложений» или App Cloner, включи Instagram или TikTok</li>
         <li>Открой клон с рабочего стола и войди во второй аккаунт</li>
-        <li>До полминуты, и над экраном этого телефона появятся кнопки «Основной» и «Клон»</li>
+        <li>До полминуты, и над экраном этого телефона появится кнопка «Instagram, клон» или «TikTok, клон»</li>
       </ol>
-      <p class="soft">У каждого Instagram своя программа, настройки, память и счёт лайков. Экран у телефона один, поэтому прогревы на нём идут по очереди.</p>
+      <p class="soft">У каждого аккаунта своя программа, настройки, память и счёт лайков. Экран у телефона один, поэтому прогревы на нём идут по очереди.</p>
     </div>
 
     <div class="card" data-panel="access" hidden>
@@ -192,15 +194,15 @@ $('login-form').onsubmit = async (event) => {
   try { await login($('key').value.trim().split('#key=').pop()); } catch (problem) { $('login-problem').textContent = problem.message; }
 };
 
-// One column for one phone. A phone may have several Instagrams, each with a program of its own: the column shows one of
+// One column for one phone. A phone may have several accounts, each with a program of its own: the column shows one of
 // them at a time, and their pages stay as they were. What is in a page comes from its program.
 
 const columns = new Map(), doing = {};
-const states = { device: 'готов', unauthorized: 'нажми на телефоне «Разрешить»', offline: 'не отвечает, переткни кабель', authorizing: 'подключается', 'no permissions': 'нет прав на USB', absent: 'клон выключен или удалён', none: 'не подключён' };
+const states = { device: 'готов', unauthorized: 'нажми на телефоне «Разрешить»', offline: 'не отвечает, переткни кабель', authorizing: 'подключается', 'no permissions': 'нет прав на USB', absent: 'приложения сейчас нет на телефоне', none: 'не подключён' };
 function column(phone) {
   const box = document.createElement('article'), head = document.createElement('header'), text = document.createElement('div');
   const title = document.createElement('b'), note = document.createElement('span'), power = document.createElement('button'), why = document.createElement('p'), copies = document.createElement('div');
-  box.className = 'column'; box.dataset.phone = phone; note.className = 'soft'; copies.className = 'copies'; copies.setAttribute('role', 'group'); copies.setAttribute('aria-label', 'Instagram на этом телефоне');
+  box.className = 'column'; box.dataset.phone = phone; note.className = 'soft'; copies.className = 'copies'; copies.setAttribute('role', 'group'); copies.setAttribute('aria-label', 'Аккаунты на этом телефоне');
   const one = { box, title, note, power, why, copies, frames: new Map(), shown: localStorage.getItem('copy ' + phone) || '' };
   power.onclick = () => press(power, () => ask('/api/worker', { name: one.shown, on: power.dataset.on !== '1' }));
   text.append(title, note); head.append(text, power); box.append(head, copies, why);
@@ -213,8 +215,8 @@ function drawColumn(one, workers) {
   one.title.textContent = worker.title;
   one.note.textContent = (worker.state === 'device' ? (worker.wireless ? 'Wi-Fi ' + worker.serial : 'кабель') : states[worker.state] || worker.state) + (worker.port ? ', порт ' + worker.port : '');
   one.power.dataset.on = worker.on ? '1' : '0'; one.power.textContent = worker.on ? 'Выключить' : 'Включить';
-  one.power.title = workers.length > 1 ? 'Останавливает и включает программу только этого Instagram' : 'Останавливает и включает программу только этого телефона';
-  // Several Instagrams of the phone
+  one.power.title = workers.length > 1 ? 'Останавливает и включает программу только этого аккаунта' : 'Останавливает и включает программу только этого телефона';
+  // Instagram, TikTok and their clones on this phone
   one.copies.hidden = workers.length < 2;
   const view = JSON.stringify([workers.map((each) => [each.name, each.label, doing[each.name] || '']), one.shown]);
   if (one.copies.dataset.now !== view) {
@@ -263,7 +265,7 @@ function drawColumns() {
   $('waiting').hidden = !news.length; $('waiting').textContent = news.join('. ');
 }
 
-// Of several Instagrams on one phone only one is in view, so the buttons tell what the others do.
+// Of several accounts on one phone only one is in view, so the buttons tell what the others do.
 async function askCopies() {
   const several = state.workers.filter((worker) => worker.ready && state.workers.some((other) => other !== worker && other.phone === worker.phone));
   await Promise.all(several.map(async (worker) => {

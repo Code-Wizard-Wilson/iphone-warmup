@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The phones' screens and hands in a browser, from this computer or from anywhere.
 
-This is the common part: it finds the phones and the Instagrams on them, starts and stops one worker.py for each, lets
+This is the common part: it finds the phones, the Instagrams and TikToks on them, starts and stops one worker.py for each, lets
 people in by the key and hands their requests over to the worker. It never reads or presses a phone's screen itself.
 """
 
@@ -22,7 +22,7 @@ import webbrowser
 from collections import deque
 from urllib.parse import urlparse
 
-from instagram import PACKAGE
+from apps import APPS, INSTAGRAM
 from phone import HERE, QUIET, Adb, Problem, explain, find_adb, place
 from taste import Memory
 from web import Config, Door, Handler, Server
@@ -132,16 +132,18 @@ class Tunnel:
 
 
 class Worker:
-    """A process that has one Instagram of one phone. When it dies, the others do not notice."""
+    """A process that has one account of one phone. When it dies, the others do not notice."""
 
-    def __init__(self, name, title, adb, port, user=None, label="Основной"):
-        """user is the Android user of a clone."""
-        self.owner, self.user, self.label = name, user, label
-        self.name = name if user is None else "%s-u%d" % (name, user)
+    def __init__(self, name, title, adb, port, app=INSTAGRAM, user=None, copy="", package=None):
+        """user is the Android user of a clone and copy is what to call it, package is the app's name on this phone."""
+        self.owner, self.app, self.user = name, app, user
+        self.label = app.title + (", " + copy if copy else "")
+        self.name = name + ("" if user is None else "-u%d" % user) + ("" if app is INSTAGRAM else "-" + app.name)
         self.title = title
         self.folder = os.path.join(PHONES, self.name)
         self.words = [sys.executable, os.path.join(HERE, "worker.py"), self.folder, "--adb", adb, "--port", str(port),
-                      "--screen", os.path.join(PHONES, name, "screen")] + ([] if user is None else ["--user", str(user)])
+                      "--screen", os.path.join(PHONES, name, "screen"), "--app", app.name,
+                      "--package", package or app.packages[0]] + ([] if user is None else ["--user", str(user)])
         self.lock = threading.Lock()
         self.process = None
         self.wanted = True
@@ -237,7 +239,7 @@ class Panel:
         self.asking, self.looking = threading.Lock(), threading.Lock()
         self.workers = {}
         self.names = {}   # by adb's name of a phone, while it is connected
-        self.clones = {}  # by the phone's own name: when they were looked for, and {Android user: title}
+        self.apps = {}    # by the phone's own name: when they were looked for, and what was found, as (app, Android user)
         self.called = {}  # when a lost phone was last called over Wi-Fi
         self.closing = threading.Event()
         self.sockets = set()
@@ -265,7 +267,7 @@ class Panel:
     # Workers
 
     def look(self):
-        """Gives every Instagram on every connected phone its worker, and every worker its phone."""
+        """Gives every account on every connected phone its worker, and every worker its phone."""
         with self.looking:
             phones = self.devices()
             here = {phone["serial"] for phone in phones}
@@ -289,27 +291,31 @@ class Panel:
                 now = self.workers[name].phone
                 # The way in use stays, so that a second connection does not break a run. Then the cable is better.
                 ways.sort(key=lambda way: (way["state"] != "device", way["serial"] != (now and now["serial"]), way["wireless"]))
-                self.look_for_clones(name, ways[0])
+                self.look_for_apps(name, ways[0])
             for worker in list(self.workers.values()):
                 way = found.get(worker.owner, [None])[0]
-                if way and way["state"] == "device" and worker.user is not None and worker.user not in self.clones[worker.owner][1]:
+                if way and way["state"] == "device" and worker.name != worker.owner and (worker.app.name, worker.user) not in self.apps[worker.owner][1]:
                     way = dict(way, state="absent")
                 worker.keep()
                 worker.tell(way)
 
-    def look_for_clones(self, name, phone):
-        """A clone may be made or removed at any time, but not often."""
-        at, known = self.clones.get(name, (0, {}))
+    def look_for_apps(self, name, phone):
+        """An app or its clone may be put on the phone or removed at any time, but not often."""
+        at, known = self.apps.get(name, (0, set()))
         if phone["state"] != "device" or time.time() - at < 20:
-            self.clones.setdefault(name, (0, {}))
+            self.apps.setdefault(name, (0, set()))
             return
         try:
-            known = self.adb.clones(phone["serial"], PACKAGE)
+            found = [(app, user, copy, package) for user, (copy, packages) in self.adb.apps(phone["serial"]).items()
+                     for app in APPS.values() for package in app.packages if package in packages]
         except Problem:
-            pass  # what was known stays
-        self.clones[name] = (time.time(), known)
-        for user, label in known.items():
-            worker = Worker(name, phone["name"], self.adb.path, self.port + 1, user, label)
+            self.apps[name] = (time.time(), known)  # what was known stays
+            return
+        self.apps[name] = (time.time(), {(app.name, user) for app, user, _, _ in found})
+        for app, user, copy, package in found:
+            if app is INSTAGRAM and user is None:
+                continue  # the phone itself came with this one
+            worker = Worker(name, phone["name"], self.adb.path, self.port + 1, app, user, copy, package)
             if worker.name not in self.workers:
                 os.makedirs(worker.folder, exist_ok=True)
                 self.workers[worker.name] = worker
@@ -368,8 +374,8 @@ class Panel:
 
     def state(self):
         return {"phones": self.devices(), "problem": self.phones_problem, "tunnel": self.tunnel.about(),
-                "workers": [worker.about() for _, worker in sorted(self.workers.items())],
-                "missing": len({re.sub(r"-u\d+$", "", name) for name in self.lost()}), "local_key": self.door.key}
+                "workers": [worker.about() for worker in sorted(self.workers.values(), key=lambda one: (one.owner, one.user or 0, one.name))],
+                "missing": len({re.sub(r"(-u\d+)?(-tiktok)?$", "", name) for name in self.lost()}), "local_key": self.door.key}
 
     # Connections
 
@@ -455,7 +461,7 @@ class Gate(Handler):
         if path == "/api/worker":
             worker = panel.workers.get(body.get("name"))
             if not worker:
-                raise Problem("Такого Instagram здесь ещё не было")
+                raise Problem("Такого аккаунта здесь ещё не было")
             worker.turn(bool(body.get("on")))
             return {}
         if path == "/api/tunnel":
@@ -542,7 +548,7 @@ def main():
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
-    options = argparse.ArgumentParser(description="Экраны Android в браузере, прогрев Instagram, выкладка каруселей")
+    options = argparse.ArgumentParser(description="Экраны Android в браузере, прогрев Instagram и TikTok, выкладка каруселей")
     options.add_argument("--public", action="store_true", help="сразу открыть доступ из интернета")
     options.add_argument("--port", type=int, help="порт страницы, обычно 8770. Телефоны берут следующие")
     options.add_argument("--host", default="127.0.0.1", help="0.0.0.0 пускает из домашней сети, но без живого видео")

@@ -1,26 +1,18 @@
-"""One run through Instagram on Android: feed, reels, search, likes on the topic.
+"""One run through Instagram on Android: feed, reels, search, likes on the topic. tiktok.py builds on it.
 
 Buttons are found by their ids and names from instagram.json, not by their place on the screen.
 """
 
-import json
 import math
-import os
 import random
 import re
 import time
 
-from phone import HERE, Problem, plain
+from apps import INSTAGRAM
+from phone import Problem, plain
 from taste import MAYBE, SURE, split_time, watching, words_of
 
-with open(os.path.join(HERE, "instagram.json"), encoding="utf-8") as file:
-    KNOWN = json.load(file)
-IDS = {name: set(values) for name, values in KNOWN["ids"].items()}
-SHEETS = KNOWN["sheets"]  # where Android itself asks which app to share with
-WORDS = {name: [plain(value) for value in values] for name, values in KNOWN["words"].items()}
-PACKAGE = KNOWN["package"]
-PHOTO = re.compile(r"(?<!\d)(\d{1,2})\s*(?:%s)\s*(\d{1,2})(?!\d)" % "|".join(re.escape(word) for word in WORDS["of"]))
-NAMES = {"feed": "лента", "reels": "рилсы", "search": "поиск"}
+PHOTO = re.compile(r"(?<!\d)(\d{1,2})\s*(?:%s)\s*(\d{1,2})(?!\d)" % "|".join(re.escape(word) for word in INSTAGRAM.words["of"]))
 
 
 class Stopped(Exception):
@@ -28,7 +20,7 @@ class Stopped(Exception):
 
 
 class Limited(Problem):
-    """Instagram itself asked to stop."""
+    """The app itself asked to stop."""
 
 
 class NeedsPerson(Problem):
@@ -38,7 +30,7 @@ class NeedsPerson(Problem):
 class Post:
     """What is known about the post on the screen."""
 
-    def __init__(self, nodes, like, author, full):
+    def __init__(self, app, nodes, like, author, full):
         self.like = like
         self.full = full
         self.below = None  # the author of the next post, if on the screen
@@ -47,12 +39,16 @@ class Post:
         self.words = [word for text in texts for word in words_of(text)]
         self.author = author
         self.name = plain(author.text or author.desc) if author else ""
-        self.ad = any(part in WORDS["ad"] for node in nodes for word in node.words for part in re.split(r"\s*[·•|]\s*", word))
-        self.liked = like.on or any(word in WORDS["liked"] for word in like.words)
+        self.ad = any(part in app.words["ad"] for node in nodes for word in node.words for part in re.split(r"\s*[·•|]\s*", word))
+        self.liked = like.on or any(word in app.words["liked"] for word in like.words)
         # Counters, timers and the like button change on their own. Letters of the longest texts do not.
-        own = [plain(text) for text in texts if plain(text) not in WORDS["like"] + WORDS["liked"]]
+        own = [plain(text) for text in texts if plain(text) not in app.words["like"] + app.words["liked"]]
         steady = sorted({re.sub(r"[\d\W_]+", " ", text).strip() for text in own}, key=lambda text: (-len(text), text))
         self.key = (self.name, tuple(steady[:3]))
+
+    def same(self, other):
+        """Whether it is the post seen a moment ago."""
+        return self.key == other.key
 
 
 def rolls(speed, density):
@@ -67,18 +63,20 @@ def rolls(speed, density):
 
 
 class Walker:
-    """Whoever goes through Instagram on the phone: waits, presses, finds, and notices when it must not go on."""
+    """Whoever goes through an app on the phone: waits, presses, finds, and notices when it must not go on."""
+
+    app = INSTAGRAM
 
     def __init__(self, phone, plan, log, stop, diary):
         """phone is a Hands object, plan is a dict, log takes a line, stop is an Event, diary remembers."""
         self.phone, self.plan, self.log, self.stop, self.diary = phone, plan, log, stop, diary
-        self.sure = False  # that the Instagram on the screen is ours and not another one of this phone
+        self.sure = False  # that the app on the screen is ours and not another copy of it on this phone
 
     def mine(self):
-        """The markup of the screen is the same for the main Instagram and a clone, so Android is asked."""
+        """The markup of the screen is the same for the main app and a clone, so Android is asked."""
         seen = self.phone.mine()
         if seen is None and self.phone.user is not None:
-            raise Problem("Телефон не говорит, какой из его Instagram открыт, поэтому ничего не нажимаю")
+            raise Problem("Телефон не говорит, какой из его %s открыт, поэтому ничего не нажимаю" % self.app.title)
         return seen is not False
 
     def start(self):
@@ -104,12 +102,12 @@ class Walker:
         self.phone.tap(x + random.randint(-wide, wide), y + random.randint(-tall, tall))
 
     def find(self, nodes, what):
-        """By id, and by the exact name when Instagram has renamed its ids."""
-        ids = IDS.get(what, set())
+        """By id, and by the exact name when the app has renamed its ids."""
+        ids, words = self.app.ids.get(what, set()), self.app.words
         found = [node for node in nodes if node.id in ids]
-        if not found and what in WORDS:
-            found = [node for node in nodes if any(word in WORDS[what] for word in node.words)]
-            if what in NAMES:
+        if not found and what in words:
+            found = [node for node in nodes if any(word in words[what] for word in node.words)]
+            if what in self.app.places:
                 # The names of the tabs are common words, so only the bottom row counts.
                 found = [node for node in found if node.middle[1] > self.phone.size[1] * 0.88]
             if what == "like":
@@ -117,32 +115,32 @@ class Walker:
         return found
 
     def guard(self, nodes):
-        """Raises when Instagram itself says that going on makes no sense."""
-        if any(word in WORDS["login"] for node in nodes for word in node.words):
-            raise NeedsPerson("В Instagram не выполнен вход. Войди на телефоне и запусти ещё раз")
+        """Raises when the app itself says that going on makes no sense."""
+        words, title = self.app.words, self.app.title
+        if any(word in words["login"] for node in nodes for word in node.words):
+            raise NeedsPerson("В %s не выполнен вход. Войди на телефоне и запусти ещё раз" % title)
         # A post may say "try again later" too. A window that says it covers the like button and the tabs.
         if self.find(nodes, "like") or self.find(nodes, "feed"):
             return
         for node in nodes:
             for word in node.words:
-                if any(word.startswith(one) for one in WORDS["limited"]):
-                    raise Limited("Instagram ограничил действия: «%s». Дай аккаунту отдохнуть, хотя бы сутки"
-                                  % (node.text or node.desc)[:120])
-                if any(one in word for one in WORDS["check"]):
-                    raise NeedsPerson("Instagram просит проверку: «%s». Пройди её сам на телефоне" % (node.text or node.desc)[:120])
+                if any(word.startswith(one) for one in words["limited"]):
+                    raise Limited("%s ограничил действия: «%s». Дай аккаунту отдохнуть, хотя бы сутки"
+                                  % (title, (node.text or node.desc)[:120]))
+                if any(one in word for one in words["check"]):
+                    raise NeedsPerson("%s просит проверку: «%s». Пройди её сам на телефоне" % (title, (node.text or node.desc)[:120]))
 
-    @staticmethod
-    def refusal(nodes):
+    def refusal(self, nodes):
         """The button that closes a window put on top."""
-        return next((node for node in nodes for word in node.words if word in WORDS["refuse"]), None)
+        return next((node for node in nodes for word in node.words if word in self.app.words["refuse"]), None)
 
     def require_vpn(self):
         if not self.phone.vpn():
-            self.phone.close(PACKAGE)
+            self.phone.close()
             if self.phone.user is not None:
-                raise Problem("Этот Instagram идёт мимо VPN, поэтому закрыт. У клона свой профиль Android, и VPN из основного "
-                              "профиля на него обычно не действует")
-            raise Problem("VPN на телефоне выключен, Instagram закрыт. Включи приложение с прокси и запусти ещё раз")
+                raise Problem("Этот %s идёт мимо VPN, поэтому закрыт. У клона свой профиль Android, и VPN из основного "
+                              "профиля на него обычно не действует" % self.app.title)
+            raise Problem("VPN на телефоне выключен, %s закрыт. Включи приложение с прокси и запусти ещё раз" % self.app.title)
 
 
 class Run(Walker):
@@ -151,7 +149,7 @@ class Run(Walker):
     def __init__(self, phone, plan, log, stop, diary):
         super().__init__(phone, plan, log, stop, diary)
         self.taste = diary.taste(plan["topic"], plan["skip"])
-        self.counts = {place: [0, 0] for place in NAMES}  # posts on the topic, posts
+        self.counts = {place: [0, 0] for place in self.app.places}  # posts on the topic, posts
         self.liked = self.missed = self.ads = 0
         self.likes_off = self.restarted = False
         self.since_check = 0
@@ -161,7 +159,7 @@ class Run(Walker):
         self.aim = None      # what the last throw was aimed at, to correct the grip and to notice a skipped post
         self.flips = True
         self.began = time.monotonic()
-        self.goal = plan["feed"] + plan["reels"] + plan["search"]
+        self.goal = sum(plan[place] for place in self.app.places)
 
     # Small steps
 
@@ -197,7 +195,7 @@ class Run(Walker):
         if not self.aim:
             return True
         (name, top, drag, glide), self.aim = self.aim, None
-        now = next((node for node in nodes if node.id in IDS["author"] and (node.text or node.desc) == name), None)
+        now = next((node for node in nodes if node.id in self.app.ids["author"] and (node.text or node.desc) == name), None)
         if not now:
             if not self.find(nodes, "like"):
                 return True
@@ -220,44 +218,45 @@ class Run(Walker):
         for _ in range(3):
             self.roll(-0.5)
             nodes = self.look()
-            if any(node.id in IDS["author"] and (node.text or node.desc) == name for node in nodes):
+            if any(node.id in self.app.ids["author"] and (node.text or node.desc) == name for node in nodes):
                 self.log("пролистнул лишнее, вернулся")
                 break
         return nodes
 
     def look(self):
-        """The nodes on the screen, with whatever Instagram put on top already closed."""
+        """The nodes on the screen, with whatever was put on top already closed."""
         gone = 0
         for _ in range(8):
             if self.stop.is_set():
                 raise Stopped
             package, nodes = self.phone.read()
-            if package == PACKAGE and not self.sure:
+            ours = package == self.phone.package
+            if ours and not self.sure:
                 self.sure = self.mine()
                 if not self.sure:
-                    self.log("на экране другой Instagram этого телефона, открываю свой")
-                    self.phone.open(PACKAGE)
+                    self.log("на экране другой %s этого телефона, открываю свой" % self.app.title)
+                    self.phone.open()
                     self.rest(2, 2.5)
                     continue
-            if package == PACKAGE:
+            if ours:
                 self.guard(nodes)
             refuse = self.refusal(nodes)
-            if refuse and (package != PACKAGE or not self.find(nodes, "like")):
+            if refuse and (not ours or not self.find(nodes, "like")):
                 self.log("закрываю окно: «%s»" % (refuse.text or refuse.desc))
                 self.tap(refuse)
                 self.rest(0.8)
                 continue
-            if package == PACKAGE and nodes:
+            if ours and nodes:
                 return nodes
             if package == "com.android.systemui" and self.phone.locked():
                 raise Problem("Телефон заблокирован. Разблокируй экран и запусти ещё раз")
             gone += 1
             if gone == 3:
-                self.log("на экране не Instagram (%s), открываю его снова" % (package or "пусто"))
+                self.log("на экране не %s (%s), открываю его снова" % (self.app.title, package or "пусто"))
                 self.sure = False
-                self.phone.open(PACKAGE)
+                self.phone.open()
             self.rest(1.2)
-        raise Problem("Instagram не остаётся на экране. Посмотри, что поверх него")
+        raise Problem("%s не остаётся на экране. Посмотри, что поверх него" % self.app.title)
 
     def tab(self, name):
         for attempt in range(3):
@@ -269,23 +268,23 @@ class Run(Walker):
             # A post opened over the tabs hides them.
             self.phone.key("BACK")
             self.rest(0.9)
-        raise Problem("Не нашёл вкладку «%s». Нажми «Что видит программа» и пришли файл" % NAMES[name])
+        raise Problem("Не нашёл вкладку «%s». Нажми «Что видит программа» и пришли файл" % self.app.places[name])
 
     # Posts
 
     def post(self, nodes):
         """The post to deal with, or None when no like button is in reach."""
         height = self.phone.size[1]
-        likes = [node for node in self.find(nodes, "like") + [n for n in nodes if any(w in WORDS["liked"] for w in n.words)]
+        likes = [node for node in self.find(nodes, "like") + [n for n in nodes if any(w in self.app.words["liked"] for w in n.words)]
                  if height * 0.12 < node.middle[1] < height * 0.92]
         if not likes:
             return None
         likes.sort(key=lambda node: node.top)
         like = likes[0]
-        authors = sorted((node for node in nodes if node.id in IDS["author"]), key=lambda node: node.top)
+        authors = sorted((node for node in nodes if node.id in self.app.ids["author"]), key=lambda node: node.top)
         full = like.middle[0] > self.phone.size[0] * 0.75
         if full:
-            return Post(nodes, like, authors[0] if authors else None, True)
+            return Post(self.app, nodes, like, authors[0] if authors else None, True)
         if authors and not self.above:
             # The buttons of the post before may still be in sight. The next one has its author above them.
             like = next((one for one in likes if one.top >= authors[0].top), like)
@@ -297,7 +296,7 @@ class Run(Walker):
         if not authors:
             # Where posts begin is unknown, so only the caption under the buttons surely belongs to this one.
             inside = [node for node in inside if like.top - height * 0.02 <= node.middle[1] <= like.bottom + height * 0.08]
-        post = Post(inside, like, above[-1] if above else None, False)
+        post = Post(self.app, inside, like, above[-1] if above else None, False)
         post.below = below[0] if below else None
         width = self.phone.size[0]
         for node in inside:
@@ -353,6 +352,9 @@ class Run(Walker):
             return min(1, (time.monotonic() - self.began) / (self.plan["minutes"] * 60))
         return min(1, self.seen / self.goal)
 
+    def fresh(self, post):
+        """Called once for every new post."""
+
     def why_not(self, post, score):
         """A reason to leave the post without a like, or None."""
         if post.liked:
@@ -368,6 +370,10 @@ class Run(Walker):
             return "без лайка, берегу на потом"
         return None
 
+    def took(self, before, after):
+        """Whether the like is there."""
+        return after.liked
+
     def like(self, name, post, why, score):
         excuse = self.why_not(post, score)
         if excuse:
@@ -375,13 +381,13 @@ class Run(Walker):
             return
         if not self.mine():
             self.sure = False
-            self.log("%s: %s, без лайка, на экране другой Instagram" % (name, why))
+            self.log("%s: %s, без лайка, на экране другой %s" % (name, why, self.app.title))
             return
         self.tap(post.like)
         for wait in (0.4, 1.2):
             self.rest(wait)
             after = self.post(self.look())
-            if after and after.liked:
+            if after and self.took(post, after):
                 self.liked += 1
                 self.missed = 0
                 self.diary.liked(post.name)
@@ -391,14 +397,14 @@ class Run(Walker):
                 return
         self.missed += 1
         self.log("%s: %s, лайк не встал" % (name, why))
-        # Instagram can drop likes without a word. Pressing on would only make it worse.
+        # Likes can be dropped without a word. Pressing on would only make it worse.
         if self.missed == 3:
             self.likes_off = True
             self.log("три лайка подряд не встали, дальше только смотрю")
 
     def collect(self, place, goal, until=None):
         """Goes through the posts. False when it ended before the goal. until is a moment to stop at."""
-        name = NAMES[place]
+        name = self.app.places[place]
         got = stuck = ads = blind = old = 0
         last = None
         signed = False
@@ -408,17 +414,14 @@ class Run(Walker):
             if not self.measure(nodes):
                 nodes = self.back(aimed, nodes)
             post = self.post(nodes)
-            signed = signed or any(node.id in IDS["author"] for node in nodes)
+            signed = signed or any(node.id in self.app.ids["author"] for node in nodes)
             # In the feed a post without its author on the screen is the rest of the one above.
             if not post or (signed and not post.full and not post.author):
                 blind += 1
                 if blind > 15:
                     self.log("%s: постов не видно, посмотрел %d из %d" % (name, got, goal))
                     return False
-                if place == "reels" and blind % 3:
-                    self.rest(0.8, 1.2)  # a reel is still loading
-                else:
-                    self.reach(nodes)
+                self.blank(place, blind, nodes)
                 continue
             blind = 0
             if last and post.key == last.key:
@@ -433,9 +436,9 @@ class Run(Walker):
                     self.tab(place)
                     self.next(post)
                 elif stuck == 4 and place != "search" and not self.restarted:
-                    self.log("не листается, перезапускаю Instagram")
+                    self.log("не листается, перезапускаю " + self.app.title)
                     self.restarted = True
-                    self.phone.close(PACKAGE)
+                    self.phone.close()
                     self.enter()
                     self.tab(place)
                     self.next(post)
@@ -466,6 +469,7 @@ class Run(Walker):
                 self.next(post)
                 continue
             got += 1
+            self.fresh(post)
             count = self.counts[place]
             count[1] += 1
             title = "%s %d" % (name, count[1])
@@ -484,13 +488,13 @@ class Run(Walker):
             else:
                 wanted = score >= SURE
             # Watching to the end is a stronger sign of interest than a like.
-            self.rest(*watching(score, post.words))
+            self.rest(*self.watching(score, post.words))
             # Each photo may have a description of its own, so from here on the post is what it is now.
             post = last = self.photos(post, score)
             if wanted:
                 # The post is looked at again: in these seconds the screen may have moved.
                 now = self.post(self.look())
-                if now and now.key == post.key:
+                if now and now.same(post):
                     self.like(title, now, why, score)
                 else:
                     self.log("%s: %s, пост сменился сам, без лайка" % (title, why))
@@ -503,10 +507,20 @@ class Run(Walker):
 
     HEAD = 0.2  # where a post should begin
 
+    def watching(self, score, words):
+        return watching(score, words)
+
+    def blank(self, place, times, nodes):
+        """What to do when there is no post on the screen, for the first time or again."""
+        if place == "reels" and times % 3:
+            self.rest(0.8, 1.2)  # a reel is still loading
+        else:
+            self.reach(nodes)
+
     def reach(self, nodes):
         """Brings up the post whose buttons are still below the screen."""
         height = self.phone.size[1]
-        found = [node for node in nodes if node.id in IDS["author"]]
+        found = [node for node in nodes if node.id in self.app.ids["author"]]
         target = max(found, key=lambda node: node.top) if found else None
         if target and target.top > height * 0.16:
             self.roll(target.top / height - 0.11, target)
@@ -553,7 +567,7 @@ class Run(Walker):
         self.rest(1.2)
         wanted = plain(query)
         nodes = self.look()
-        offered = [node for node in nodes if node.id in IDS["suggestion"] and wanted in node.words]
+        offered = [node for node in nodes if node.id in self.app.ids["suggestion"] and wanted in node.words]
         if offered:
             self.tap(offered[0])
         else:
@@ -576,7 +590,7 @@ class Run(Walker):
     def tiles(self, nodes):
         """Pictures in the grid of results, by id or simply by size."""
         width, height = self.phone.size
-        named = [node for node in nodes if node.id in IDS["tile"]]
+        named = [node for node in nodes if node.id in self.app.ids.get("tile", ())]
         found = [node for node in named or nodes
                  if (named or node.click) and node.top > height * 0.1 and node.bottom < height * 0.93
                  and width * 0.25 < node.right - node.left < width * 0.7
@@ -588,7 +602,7 @@ class Run(Walker):
     def start(self):
         plan = self.plan
         self.log("старт: сам решаю, %d мин" % plan["minutes"] if plan["minutes"]
-                 else "старт: лента %d, рилсы %d, поиск %d" % (plan["feed"], plan["reels"], plan["search"]))
+                 else "старт: " + ", ".join("%s %d" % (name, plan[place]) for place, name in self.app.places.items()))
         self.log("лайки по теме: %s, не больше %d" % (", ".join(plan["topic"]), plan["max_likes"]) if plan["by_topic"]
                  else "лайк на каждый третий, не больше %d" % plan["max_likes"])
 
@@ -605,7 +619,7 @@ class Run(Walker):
 
     def enter(self):
         self.sure = False
-        self.phone.open(PACKAGE)
+        self.phone.open()
         self.rest(2.5, 3.2)
 
     def go(self):
@@ -617,22 +631,29 @@ class Run(Walker):
         left = self.plan["day_likes"] - self.diary.today()["liked"]
         if left < self.plan["max_likes"]:
             self.log("сегодня можно ещё лайков: %d" % max(0, left))
-        self.log("открываю Instagram")
+        self.log("открываю " + self.app.title)
         self.enter()
         whole = self.wander() if self.plan["minutes"] else self.by_numbers()
+        self.leave()
+        return whole
+
+    def leave(self):
         # A reel left open keeps playing, so the run ends on the feed.
         self.tab("feed")
         self.log("ушёл на ленту")
         if self.plan.get("leave"):
             # Between the runs of the persistent mode nothing plays, and the screen can go dark.
             self.phone.key("HOME")
-        return whole
+
+    def homes(self):
+        """Where posts come by themselves."""
+        return [place for place in self.app.places if place != "search"]
 
     def by_numbers(self):
         whole = True
-        for place in ("feed", "reels"):
+        for place in self.homes():
             if self.plan[place]:
-                self.log(NAMES[place])
+                self.log(self.app.places[place])
                 self.tab(place)
                 whole = self.collect(place, self.plan[place]) and whole
         left = self.plan["search"]
@@ -647,15 +668,16 @@ class Run(Walker):
     def wander(self):
         """Spends the given minutes where they do the most for the topic."""
         until = self.began + self.plan["minutes"] * 60
-        can = {"feed", "reels"} | ({"search"} if self.plan["queries"] else set())
-        blocks = {place: 0 for place in NAMES}
+        can = set(self.homes()) | ({"search"} if self.plan["queries"] else set())
+        blocks = {place: 0 for place in self.app.places}
         whole = True
         here = None
         while can and time.monotonic() < until:
-            shares = {place: self.share(place) for place in ("feed", "reels")}
+            shares = {place: self.share(place) for place in self.homes()}
             place = split_time(shares, blocks, can)
             if place != here or place == "search":
-                self.log("%s. Темы пока: лента %d%%, рилсы %d%%" % (NAMES[place], shares["feed"] * 100, shares["reels"] * 100))
+                self.log("%s. Темы пока: %s" % (self.app.places[place], ", ".join(
+                    "%s %d%%" % (self.app.places[home], share * 100) for home, share in shares.items())))
                 if place != "search":
                     self.tab(place)
             here = place
@@ -676,7 +698,7 @@ class Run(Walker):
     def total(self, head):
         on = sum(on for on, _ in self.counts.values())
         self.log("%s: посмотрел %d, по теме %d, лайков %d, рекламы %d" % (head, self.seen, on, self.liked, self.ads))
-        parts = ["%s %d из %d" % (NAMES[place], *count) for place, count in self.counts.items() if count[1]]
+        parts = ["%s %d из %d" % (self.app.places[place], *count) for place, count in self.counts.items() if count[1]]
         if parts and self.plan["by_topic"]:
             self.log("по теме: " + ", ".join(parts))
         words = self.taste.learned()
@@ -687,9 +709,10 @@ class Run(Walker):
 class Hands:
     """What a run may do with the phone."""
 
-    def __init__(self, adb, serial, reader, user=None):
-        """user is the number of the Android user where a clone of Instagram lives, None means the main one."""
+    def __init__(self, adb, serial, reader, user=None, app=INSTAGRAM, package=None):
+        """user is the number of the Android user where a clone of the app lives, None means the main one."""
         self.adb, self.serial, self.reader, self.user = adb, serial, reader, user
+        self.app, self.package = app, package or app.packages[0]
         self.whose = () if user is None else ("--user", user)
         self.main = 0
         self.size = self.density = None
@@ -746,21 +769,21 @@ class Hands:
     def key(self, name):
         self.shell("input", "keyevent", "KEYCODE_" + name)
 
-    def open(self, package):
+    def open(self):
         try:
-            found = self.shell("cmd", "package", "resolve-activity", "--brief", *self.whose, "-c", "android.intent.category.LAUNCHER", package)
+            found = self.shell("cmd", "package", "resolve-activity", "--brief", *self.whose, "-c", "android.intent.category.LAUNCHER", self.package)
         except Problem as problem:
             if problem.retry:
                 raise
             found = ""
-        activity = next((line.strip() for line in reversed(found.splitlines()) if line.strip().startswith(package + "/")), None)
+        activity = next((line.strip() for line in reversed(found.splitlines()) if line.strip().startswith(self.package + "/")), None)
         if not activity:
-            raise NeedsPerson("Instagram не установлен на этом телефоне" if self.user is None else "Этого клона Instagram на телефоне больше нет")
+            raise NeedsPerson(("%s не установлен на этом телефоне" if self.user is None else "Этого клона %s на телефоне больше нет") % self.app.title)
         self.shell("am", "start", *self.whose, "-n", activity)
 
-    def close(self, package):
-        # Without a user Android would close every Instagram of the phone.
-        self.shell("am", "force-stop", *(self.whose or ("--user", "current")), package)
+    def close(self):
+        # Without a user Android would close every copy of the app.
+        self.shell("am", "force-stop", *(self.whose or ("--user", "current")), self.package)
 
     def mine(self):
         """Whether what is in front runs in our Android user. None when the phone does not tell."""
@@ -783,7 +806,7 @@ class Hands:
 
     def vpn_covers(self):
         """A VPN serves the Android users it was made for, so for a clone the routes are looked at."""
-        said = self.shell("pm", "list", "packages", "-U", *self.whose, PACKAGE)
-        uid = next((int(number) for name, number in re.findall(r"package:(\S+) uid:(\d+)", said) if name == PACKAGE), None)
+        said = self.shell("pm", "list", "packages", "-U", *self.whose, self.package)
+        uid = next((int(number) for name, number in re.findall(r"package:(\S+) uid:(\d+)", said) if name == self.package), None)
         ranges = re.findall(r"uidrange (\d+)-(\d+) lookup (?:tun|ppp|ipsec|wg)\d", self.shell("ip", "rule"))
         return uid is not None and any(int(first) <= uid <= int(last) for first, last in ranges)

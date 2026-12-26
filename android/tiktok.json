@@ -1,0 +1,23 @@
+{
+  "title": "TikTok",
+  "packages": ["com.zhiliaoapp.musically", "com.ss.android.ugc.trill"],
+  "places": {"feed": "рекомендации", "search": "поиск"},
+  "ids": {
+    "author": ["title"],
+    "caption": ["desc"],
+    "live": ["tv_live_tips", "tv_live_nickname"]
+  },
+  "words": {
+    "feed": ["home", "главная"],
+    "search": ["search", "поиск"],
+    "videos": ["videos", "видео"],
+    "like": ["like video"],
+    "liked": ["unlike video", "video liked"],
+    "live": ["live", "tap to watch live"],
+    "ad": ["sponsored", "ad", "promoted", "paid partnership", "реклама"],
+    "limited": ["попробуйте позже", "повторите попытку позже", "слишком много попыток", "try again later", "too many attempts", "you're tapping too fast"],
+    "check": ["verify to continue", "drag the slider to fit the puzzle", "select 2 objects", "подтвердите, что вы человек"],
+    "login": ["log in to tiktok", "sign up for tiktok", "войти в tiktok", "вход в tiktok", "зарегистрироваться в tiktok"],
+    "refuse": ["не сейчас", "not now", "не разрешать", "запретить", "запретить доступ", "don't allow", "deny", "skip", "пропустить"]
+  }
+}

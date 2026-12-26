@@ -89,7 +89,7 @@
     <div class="tabs" role="tablist">
       <button role="tab" data-tab="hands" aria-selected="true">Управление</button>
       <button role="tab" data-tab="warm" aria-selected="false">Прогрев</button>
-      <button role="tab" data-tab="post" aria-selected="false">Карусель</button>
+      <button role="tab" data-tab="post" data-app="instagram" aria-selected="false">Карусель</button>
     </div>
 
     <p id="queue" class="soft" role="status" hidden></p>
@@ -106,7 +106,7 @@
       </div>
       <h2>Кнопки</h2>
       <div class="row">
-        <button id="open">Открыть Instagram</button>
+        <button id="open">Открыть приложение</button>
         <button data-key="power">Питание</button>
         <button data-key="volume_down">Тише</button>
         <button data-key="volume_up">Громче</button>
@@ -131,7 +131,8 @@
     </div>
 
     <div class="card" data-panel="warm" hidden>
-      <h2>Прогрев Instagram</h2>
+      <h2 id="warm-title">Прогрев</h2>
+      <p class="soft" data-app="tiktok" hidden>В самый первый раз программа посмотрит три видео без лайков: по ним она узнает, где на этом телефоне кнопка лайка и как она называется.</p>
       <form id="run">
         <label class="tick"><input type="radio" name="mode" value="auto" checked> Сам решает, по времени</label>
         <label class="tick"><input type="radio" name="mode" value="steady"> Постоянно, заходами с паузами</label>
@@ -147,8 +148,8 @@
         </div>
         <p class="soft" data-mode="steady" hidden>Идёт, пока не остановишь, и продолжается после перезапуска программы. Одинаковые часы значат круглые сутки.</p>
         <div class="row" data-mode="upto exact" style="margin-top: 8px" hidden>
-          <label><span>Лента</span><input type="number" id="feed" min="0" max="100" value="5"></label>
-          <label><span>Рилсы</span><input type="number" id="reels" min="0" max="100" value="5"></label>
+          <label><span id="feed-name">Лента</span><input type="number" id="feed" min="0" max="100" value="5"></label>
+          <label data-app="instagram"><span>Рилсы</span><input type="number" id="reels" min="0" max="100" value="5"></label>
           <label><span>Поиск</span><input type="number" id="search" min="0" max="100" value="5"></label>
         </div>
         <label><span>Что искать. Несколько запросов через запятую</span><input type="text" id="query" value="нейросети" maxlength="300"></label>
@@ -177,7 +178,7 @@
         <button id="forget">Забыть и учиться заново</button>
       </div>
       <h2>Если сбилось</h2>
-      <p class="soft">Файл покажет, какие кнопки и тексты программа нашла на экране. В нём всё, что сейчас на экране, поэтому сначала открой обычный пост.</p>
+      <p class="soft">Файл покажет, какие кнопки и тексты программа нашла на экране. В нём всё, что сейчас на экране, поэтому сначала открой обычный пост или видео.</p>
       <button id="sees">Что видит программа</button>
     </div>
 
@@ -248,7 +249,7 @@ async function refresh() {
   render(); look();
 }
 
-const states = { absent: 'Этого клона сейчас нет на телефоне: он выключен или удалён', none: 'Телефон не подключён. Когда он вернётся, экран откроется сам', unauthorized: 'Нажми на телефоне «Разрешить»', offline: 'Телефон не отвечает, переткни кабель', authorizing: 'Подключается', 'no permissions': 'Нет прав на USB' };
+const states = { absent: 'Этого приложения сейчас нет на телефоне: оно удалено, или его клон выключен', none: 'Телефон не подключён. Когда он вернётся, экран откроется сам', unauthorized: 'Нажми на телефоне «Разрешить»', offline: 'Телефон не отвечает, переткни кабель', authorizing: 'Подключается', 'no permissions': 'Нет прав на USB' };
 function report(job, result, log) {
   const running = !!job && job.state === 'running';
   result.hidden = !job || running; log.hidden = !job;
@@ -257,11 +258,21 @@ function report(job, result, log) {
   const text = job.lines.join('\n');
   if (log.textContent !== text) { const low = log.scrollHeight - log.scrollTop - log.clientHeight < 30; log.textContent = text; if (low) log.scrollTop = log.scrollHeight; }
 }
+let app = '';
+function dress() {
+  // One page serves both apps, and which one it is comes with the first answer.
+  if (app === state.app) return;
+  app = state.app;
+  all('[data-app]').forEach((one) => { one.hidden = one.dataset.app !== app; });
+  $('warm-title').textContent = 'Прогрев ' + state.title; $('open').textContent = 'Открыть ' + state.title; $('feed-name').textContent = app === 'tiktok' ? 'Рекомендации' : 'Лента';
+  if (app !== 'instagram' && !document.querySelector('[data-panel=post]').hidden) tab('warm');
+}
 function render() {
+  dress();
   const warming = !!state.warm && state.warm.state === 'running', posting = !!state.post && state.post.state === 'running';
   const steady = state.steady, lasts = !!steady && steady.on, waiting = !!((warming && state.warm.waiting) || (posting && state.post.waiting));
   $('queue').hidden = !(state.busy || waiting);
-  $('queue').textContent = waiting ? 'Жду, пока освободится экран: на нём работает другой Instagram этого телефона' : 'На экране сейчас работает другой Instagram этого телефона. Прогрев можно запустить, он подождёт очереди';
+  $('queue').textContent = waiting ? 'Жду, пока освободится экран: на нём работает другой аккаунт этого телефона' : 'На экране сейчас работает другой аккаунт этого телефона. Прогрев можно запустить, он подождёт очереди';
   $('go').disabled = warming || posting || lasts || !serial; $('stop').disabled = !warming && !lasts;
   $('steady').hidden = !(lasts || (steady && steady.note)); $('steady').className = steady && steady.note && !lasts ? 'bad' : '';
   if (steady) {
@@ -279,8 +290,9 @@ function render() {
   const memory = state.memory;
   $('memory').hidden = memory.topic == null;
   if (memory) {
-    $('learned-history').textContent = memory.history.length ? 'Постов по теме в ленте и рилсах, по прогонам: ' + memory.history.map((one) => one + '%').join(', ') : 'Доля темы появится, когда за прогон наберётся хотя бы 5 постов в ленте и рилсах';
-    $('learned-words').textContent = memory.learned.length ? 'Слова, которые идут с темой: ' + memory.learned.join(', ') : 'Слов, которые идут с темой, пока нет: нужно больше постов';
+    const posts = app === 'tiktok' ? 'видео' : 'постов', where = app === 'tiktok' ? 'в рекомендациях' : 'в ленте и рилсах';
+    $('learned-history').textContent = memory.history.length ? 'Сколько ' + posts + ' по теме ' + where + ', по прогонам: ' + memory.history.map((one) => one + '%').join(', ') : 'Доля темы появится, когда за прогон наберётся хотя бы 5 ' + posts + ' ' + where;
+    $('learned-words').textContent = memory.learned.length ? 'Слова, которые идут с темой: ' + memory.learned.join(', ') : 'Слов, которые идут с темой, пока нет: нужно больше ' + posts;
     $('liked-today').textContent = 'Лайков сегодня: ' + memory.liked_today;
     $('forget').disabled = warming;
   }
@@ -304,7 +316,7 @@ function hangUp() {
 function closeDecoder() { if (decoder && decoder.state !== 'closed') decoder.close(); decoder = null; }
 
 function look() {
-  // Another phone or another Instagram is in view instead, and nobody would see the picture.
+  // Another phone or another account is in view instead, and nobody would see the picture.
   if (frameElement && !frameElement.offsetParent) return hangUp();
   if (document.hidden || lost) return;
   if (!serial) {
@@ -486,11 +498,11 @@ $('run').onsubmit = (event) => {
   keep('run', JSON.stringify({ ...Object.fromEntries(fields.map((id) => [id, $(id).value])), vpn: $('vpn').checked, mode: picked('mode'), likes: picked('likes') }));
   const whole = (id) => Math.max(0, Math.floor(+$(id).value || 0));
   const count = (id) => { const top = whole(id); return picked('mode') === 'exact' || !top ? top : 1 + Math.floor(Math.random() * top); };
-  const mode = picked('mode'), much = mode === 'auto' ? { minutes: whole('minutes') || 1 } : mode === 'steady' ? { steady: true, minutes: whole('minutes') || 1, pause: whole('pause'), since: $('since').value, until: $('until').value } : { feed: count('feed'), reels: count('reels'), search: count('search') };
+  const mode = picked('mode'), much = mode === 'auto' ? { minutes: whole('minutes') || 1 } : mode === 'steady' ? { steady: true, minutes: whole('minutes') || 1, pause: whole('pause'), since: $('since').value, until: $('until').value } : { feed: count('feed'), reels: app === 'instagram' ? count('reels') : 0, search: count('search') };
   press($('go'), () => ask('api/start', { ...much, query: $('query').value, topic: $('topic').value, skip: $('skip').value, likes: picked('likes'), max_likes: whole('max'), day_likes: whole('day'), need_vpn: $('vpn').checked }));
 };
 $('stop').onclick = () => press($('stop'), () => ask('api/stop', { what: 'warm' }));
-$('forget').onclick = () => { if (confirm('Забыть просмотренные посты и выученные слова этого Instagram? Счёт лайков за сегодня останется.')) press($('forget'), async () => { await ask('api/forget', {}); flash('Забыл, следующий прогон начнёт учиться заново'); }); };
+$('forget').onclick = () => { if (confirm('Забыть просмотренные посты и выученные слова этого аккаунта? Счёт лайков за сегодня останется.')) press($('forget'), async () => { await ask('api/forget', {}); flash('Забыл, следующий прогон начнёт учиться заново'); }); };
 $('sees').onclick = () => press($('sees'), async () => save(new Blob([JSON.stringify(await ask('api/sees', {}), null, 1)], { type: 'application/json' }), 'screen.json'));
 
 // The carousel
