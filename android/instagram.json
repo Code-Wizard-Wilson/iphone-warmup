@@ -1,5 +1,6 @@
 {
   "package": "com.instagram.android",
+  "sheets": ["android", "com.android.intentresolver"],
   "ids": {
     "feed": ["feed_tab"],
     "reels": ["clips_tab"],
@@ -8,7 +9,8 @@
     "like": ["row_feed_button_like", "like_button"],
     "author": ["row_feed_photo_profile_name", "clips_author_username"],
     "suggestion": ["row_search_keyword_title"],
-    "tile": ["image_button", "grid_card_layout_container"]
+    "tile": ["image_button", "grid_card_layout_container"],
+    "once": ["button_once"]
   },
   "words": {
     "feed": ["home", "главная", "лента"],
@@ -21,6 +23,12 @@
     "limited": ["попробуйте позже", "повторите попытку позже", "попробуйте еще раз позже", "действие заблокировано", "мы ограничиваем", "try again later", "action blocked", "we limit how often"],
     "check": ["подтвердите, что это вы", "подтвердите, что вы человек", "подтвердите свой аккаунт", "мы подозреваем автоматическ", "confirm it's you", "confirm you're human", "confirm your account", "we suspect automated"],
     "login": ["забыли пароль?", "forgot password?"],
-    "refuse": ["не сейчас", "not now", "не разрешать", "запретить", "запретить доступ", "don't allow", "deny", "skip", "пропустить"]
+    "refuse": ["не сейчас", "not now", "не разрешать", "запретить", "запретить доступ", "don't allow", "deny", "skip", "пропустить"],
+    "next": ["далее"],
+    "new_post": ["новая публикация"],
+    "caption_screen": ["подпись"],
+    "caption_done": ["ок", "ok"],
+    "publish": ["поделиться"],
+    "to_feed": ["feed"]
   }
 }

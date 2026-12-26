@@ -5,6 +5,7 @@ Every slide is a page, Chrome takes its picture. Nothing to install besides Chro
 """
 
 import argparse
+import hashlib
 import html
 import json
 import os
@@ -20,14 +21,16 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 WIDE, TALL = 1080, 1350
+# Instagram may cut a carousel down to a square. The middle one is from 135 to 1215, and everything that matters
+# stays 54 pixels inside of it: from 189 at the top to 1161 at the bottom.
 FIT = """<script>
 document.fonts.ready.then(() => {
   const slide = document.querySelector('.slide'), rider = document.querySelector('.rider'), hero = document.querySelector('.hero');
-  const lowest = () => slide.lastElementChild.getBoundingClientRect().bottom, floor = rider ? rider.offsetTop - 14 : 1090;
+  const lowest = () => slide.lastElementChild.getBoundingClientRect().bottom, floor = rider ? rider.offsetTop - 14 : 980;
   let size = 1;
   while (lowest() > floor && size > .72) {
     slide.style.zoom = size -= .02;
-    slide.style.padding = 88 / size + 'px ' + 84 / size + 'px 0';
+    slide.style.padding = 189 / size + 'px ' + 84 / size + 'px 0';
   }
   if (lowest() > floor) document.body.insertAdjacentHTML('beforeend', '<div style="position:absolute;inset:auto 0 0;padding:40px;background:#c00;color:#fff">Слишком много текста, сократи слайд</div>');
   if (hero) {
@@ -37,7 +40,7 @@ document.fonts.ready.then(() => {
   }
 });
 </script>"""
-LINE = (1172, 1136)  # how high the line is at the edges of a slide
+LINE = (1070, 1034)  # how high the line is at the edges of a slide
 MOST = 10  # slides that the Instagram app has always taken
 
 FONTS = "".join(
@@ -58,8 +61,8 @@ p,li{text-wrap:pretty}
   radial-gradient(900px 480px at 56% 104%,#ffc067 0,transparent 70%),radial-gradient(1000px 560px at 77% 108%,#ff9a7d 0,transparent 70%),
   radial-gradient(900px 540px at 97% 104%,#ffb347 0,transparent 70%)}
 .route{fill:none;stroke:#131316;stroke-width:5;stroke-linecap:round}
-.slide{position:absolute;inset:0;padding:88px 84px 250px;display:flex;flex-direction:column;gap:42px}
-h1{font:600 90px/1.08 Plex,sans-serif;color:#131316;letter-spacing:-.02em;text-wrap:balance}
+.slide{position:absolute;inset:0;padding:189px 84px 360px;display:flex;flex-direction:column;gap:34px}
+h1{font:600 84px/1.08 Plex,sans-serif;color:#131316;letter-spacing:-.02em;text-wrap:balance}
 .big h1{font-size:122px;line-height:1.04;letter-spacing:-.03em}
 /* The colour stops short of the neighbouring lines, or it covers their letters. */
 mark{position:relative;z-index:-1;background:linear-gradient(transparent 13%,#ffdfb3 13% 91%,transparent 91%);color:inherit;padding:0 .1em;margin:0 -.1em;box-decoration-break:clone;-webkit-box-decoration-break:clone}
@@ -85,10 +88,14 @@ li::before{content:counter(s);display:grid;place-items:center;width:76px;height:
 .photo{position:absolute;z-index:-3;inset:0;width:100%;height:100%;object-fit:cover}
 .shade{position:absolute;z-index:-2;inset:0;background:linear-gradient(rgba(10,10,12,.35),rgba(10,10,12,.78))}
 .onphoto h1,.onphoto p,.onphoto+footer{color:#fff}.onphoto mark{color:#131316;z-index:0}
-footer{position:absolute;left:84px;right:84px;bottom:66px;display:flex;align-items:center;gap:18px;color:#131316;font-size:38px;font-weight:500}
+footer{position:absolute;left:84px;right:84px;bottom:189px;display:flex;align-items:center;gap:18px;color:#131316;font-size:38px;font-weight:500}
 footer img{width:60px;height:60px}
 footer span{margin-left:auto;font:500 34px/1 Mono,monospace}
 """
+
+
+class Wrong(Exception):
+    """Nothing to do with it here: the person has to change something."""
 
 
 def rich(text):
@@ -191,7 +198,7 @@ def find_chrome(given):
                  r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"):
         if path and os.path.isfile(path):
             return path
-    sys.exit("СТОП: не нашёл Chrome. Укажи путь: --chrome ПУТЬ")
+    raise Wrong("не нашёл Chrome. Укажи путь: --chrome ПУТЬ")
 
 
 def crop(data, height):
@@ -204,7 +211,7 @@ def crop(data, height):
     header = chunks[0][1]
     wide, tall, depth, colour = struct.unpack(">IIBB", header[:10])
     if wide != WIDE or tall < height or header[12]:
-        sys.exit("СТОП: Chrome снял картинку %dx%d вместо %dx%d" % (wide, tall, WIDE, height))
+        raise Wrong("Chrome снял картинку %dx%d вместо %dx%d" % (wide, tall, WIDE, height))
     line = 1 + wide * {2: 3, 6: 4}[colour] * depth // 8
     pixels = zlib.decompress(b"".join(body for kind, body in chunks if kind == b"IDAT"))[:line * height]
     out = data[:8]
@@ -217,13 +224,16 @@ def shoot(chrome, source, target):
     with tempfile.TemporaryDirectory() as folder:
         file, shot = Path(folder, "slide.html"), Path(folder, "slide.png")
         file.write_text(source, encoding="utf-8")
-        done = subprocess.run([chrome, "--headless", "--disable-gpu", "--no-first-run", "--hide-scrollbars", "--force-device-scale-factor=1",
-                               "--allow-file-access-from-files", "--user-data-dir=" + str(Path(folder, "chrome")),
-                               "--window-size=%d,%d" % (WIDE, TALL + 250), "--virtual-time-budget=3000", "--screenshot=" + str(shot),
-                               file.as_uri()] + (["--no-sandbox"] if hasattr(os, "geteuid") and os.geteuid() == 0 else []),
-                              capture_output=True, timeout=90)
+        try:
+            done = subprocess.run([chrome, "--headless", "--disable-gpu", "--no-first-run", "--hide-scrollbars", "--force-device-scale-factor=1",
+                                   "--allow-file-access-from-files", "--user-data-dir=" + str(Path(folder, "chrome")),
+                                   "--window-size=%d,%d" % (WIDE, TALL + 250), "--virtual-time-budget=3000", "--screenshot=" + str(shot),
+                                   file.as_uri()] + (["--no-sandbox"] if hasattr(os, "geteuid") and os.geteuid() == 0 else []),
+                                  capture_output=True, timeout=90)
+        except (OSError, subprocess.TimeoutExpired) as problem:
+            raise Wrong("Chrome не снял слайд: %s" % str(problem)[-200:])
         if not shot.exists():
-            sys.exit("СТОП: Chrome не снял слайд: %s" % done.stderr.decode("utf-8", "replace")[-300:])
+            raise Wrong("Chrome не снял слайд: %s" % done.stderr.decode("utf-8", "replace")[-300:])
         target.write_bytes(crop(shot.read_bytes(), TALL))
 
 
@@ -232,36 +242,70 @@ def choose(names):
     files = {file.stem: file for file in sorted((HERE / "carousels").glob("*.json"))}
     for name in files:
         if not re.fullmatch(r"[a-z0-9-]+", name):
-            sys.exit("СТОП: имя файла %s.json: можно только маленькие латинские буквы, цифры и дефис" % name)
+            raise Wrong("имя файла %s.json: можно только маленькие латинские буквы, цифры и дефис" % name)
     chosen = {}
     for name in names or files:
         fit = [name] if name in files else [one for one in files if one.startswith(name)]
         if len(fit) != 1:
-            sys.exit("СТОП: %s «%s». Есть: %s" % ("нет карусели" if not fit else "несколько каруселей на", name, ", ".join(files)))
+            raise Wrong("%s «%s». Есть: %s" % ("нет карусели" if not fit else "несколько каруселей на", name, ", ".join(files)))
         chosen[fit[0]] = files[fit[0]]
     return chosen
 
 
+def load(file):
+    try:
+        carousel = json.loads(file.read_text(encoding="utf-8"))
+        slides, caption = carousel["slides"], carousel["caption"].strip()
+        if not 2 <= len(slides) <= MOST:
+            raise Wrong("в «%s» слайдов %d, а нужно от 2 до %d" % (file.stem, len(slides), MOST))
+        return carousel, caption
+    except (ValueError, KeyError, AttributeError, TypeError) as problem:
+        raise Wrong("ошибка в файле %s: %s" % (file.name, problem))
+
+
+def mark(file):
+    """Changes with everything that the slides are made of, this program included."""
+    made = hashlib.sha1(Path(__file__).read_bytes() + file.read_bytes())
+    for slide in load(file)[0]["slides"]:
+        photo = HERE / "photos" / str(slide.get("photo") or "")
+        if slide.get("photo") and photo.is_file():
+            made.update(photo.read_bytes())
+    return made.hexdigest()
+
+
+def drawn(name, file):
+    """The slides in their order when they are up to date, or None."""
+    folder = HERE / "out" / name
+    try:
+        if (folder / "mark").read_text() == mark(file):
+            return sorted(folder.glob("*.png"))
+    except OSError:
+        pass
+    return None
+
+
 def draw(files, chrome=None):
     chrome = find_chrome(chrome)
-    work = []
-    for name in files:
+    work, folders = [], []
+    for name, file in files.items():
+        carousel, caption = load(file)
         try:
-            carousel = json.loads(files[name].read_text(encoding="utf-8"))
-            slides = carousel["slides"]
-            if not 2 <= len(slides) <= MOST:
-                sys.exit("СТОП: в «%s» слайдов %d, а нужно от 2 до %d" % (name, len(slides), MOST))
-            pages = [page(carousel, number) for number in range(len(slides))]
-        except (ValueError, KeyError, IndexError) as problem:
-            sys.exit("СТОП: ошибка в файле %s: %s" % (files[name].name, problem))
-        folder = HERE / "out" / name
-        shutil.rmtree(folder, ignore_errors=True)
-        folder.mkdir(parents=True)
-        (folder / "caption.txt").write_text(carousel["caption"].strip() + "\n", encoding="utf-8")
-        work += [(chrome, source, folder / ("%02d.png" % (number + 1))) for number, source in enumerate(pages)]
+            pages = [page(carousel, number) for number in range(len(carousel["slides"]))]
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as problem:
+            raise Wrong("ошибка в файле %s: %s" % (file.name, problem))
+        # The old slides stay until the new ones are all there.
+        folder, draft = HERE / "out" / name, HERE / "out" / (name + ".new")
+        shutil.rmtree(draft, ignore_errors=True)
+        draft.mkdir(parents=True)
+        (draft / "caption.txt").write_text(caption + "\n", encoding="utf-8")
+        (draft / "mark").write_text(mark(file))
+        folders.append((draft, folder))
+        work += [(chrome, source, draft / ("%02d.png" % (number + 1))) for number, source in enumerate(pages)]
     with ThreadPoolExecutor(3) as pool:
         list(pool.map(lambda job: shoot(*job), work))
-    print("Нарисовал слайдов: %d, лежат в %s" % (len(work), HERE / "out"))
+    for draft, folder in folders:
+        shutil.rmtree(folder, ignore_errors=True)
+        draft.rename(folder)
 
 
 def main():
@@ -269,7 +313,11 @@ def main():
     options.add_argument("names", nargs="*", help="какие карусели, без имён рисует все")
     options.add_argument("--chrome", help="путь к Chrome")
     given = options.parse_args()
-    draw(choose(given.names), given.chrome)
+    try:
+        draw(choose(given.names), given.chrome)
+    except Wrong as problem:
+        sys.exit("СТОП: %s" % problem)
+    print("Нарисовал, лежат в %s" % (HERE / "out"))
 
 
 if __name__ == "__main__":

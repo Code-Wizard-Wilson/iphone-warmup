@@ -4,6 +4,7 @@ The screen comes from scrcpy's server (vendor/), which this file starts and talk
 Its wire format is internal and changes with versions, so the version is pinned.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -122,6 +123,18 @@ class Adb:
                           "wireless": ":" in seen[1] or "_adb-tls" in seen[1]})
         return found
 
+    def identity(self, serial):
+        """(serial number, name of the phone's own folder). adb calls the same phone differently by cable and by Wi-Fi.
+
+        Cheap phones may have one serial number for all, so the name has a part of Android's own number too.
+        """
+        number = self.shell(serial, "getprop", "ro.serialno").strip() or serial
+        own = self.shell(serial, "settings", "get", "secure", "android_id").strip()
+        name = re.sub(r"[^A-Za-z0-9]", "_", number)[:40]
+        if re.fullmatch(r"[0-9a-f]{8,16}", own):
+            name += "-" + hashlib.sha1(own.encode("ascii")).hexdigest()[:6]
+        return number, name
+
     def address(self, serial):
         """The phone's address in the local network, not the one of a VPN on it."""
         lines = self.shell(serial, "ip", "-o", "-4", "addr", "show", "up")
@@ -130,6 +143,26 @@ class Adb:
             if seen:
                 return seen[1]
         raise Problem("Телефон не в Wi-Fi. Подключи его к той же сети, что и компьютер")
+
+
+def hold(path):
+    """Takes a file for this program alone, or returns None when another one has it.
+
+    The system lets it go when the program ends, however it ends.
+    """
+    file = open(path, "a+")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            file.seek(0)
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        file.close()
+        return None
+    return file
 
 
 def place(value):

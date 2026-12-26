@@ -271,9 +271,9 @@ class Diary:
 def watching(score, words):
     """Seconds for a post: the closer to the topic and the more there is to read, the longer."""
     if score >= SURE:
-        more = min(4, (score - SURE) * 4) + min(4, len(words) / 25)
-        return 4 + more, 6 + more
-    return (2.5, 4) if score >= MAYBE else (1, 2)
+        more = min(2, (score - SURE) * 2) + min(2, len(words) / 40)
+        return 2 + more, 3.2 + more
+    return (1, 1.8) if score >= MAYBE else (0.35, 0.8)
 
 
 def split_time(shares, blocks, can):

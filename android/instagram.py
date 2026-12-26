@@ -16,6 +16,7 @@ from taste import MAYBE, SURE, split_time, watching, words_of
 with open(os.path.join(HERE, "instagram.json"), encoding="utf-8") as file:
     KNOWN = json.load(file)
 IDS = {name: set(values) for name, values in KNOWN["ids"].items()}
+SHEETS = KNOWN["sheets"]  # where Android itself asks which app to share with
 WORDS = {name: [plain(value) for value in values] for name, values in KNOWN["words"].items()}
 PACKAGE = KNOWN["package"]
 PHOTO = re.compile(r"(?<!\d)(\d{1,2})\s*(?:%s)\s*(\d{1,2})(?!\d)" % "|".join(re.escape(word) for word in WORDS["of"]))
@@ -54,34 +55,36 @@ class Post:
         self.key = (self.name, tuple(steady[:3]))
 
 
-def throw(glide, density):
-    """(px/s, seconds): how fast a finger must leave the screen for a list to roll that far, and how long it rolls.
+def rolls(speed, density):
+    """(pixels, seconds) a list goes on for after a finger has left it at that many pixels a second.
 
-    This is the formula of Android's own OverScroller, turned around.
+    This is the formula of Android's own OverScroller.
     """
     friction = 0.015 * 9.80665 * 39.37 * density * 0.84
     power = math.log(0.78) / math.log(0.9)
-    pace = math.log(max(glide, 1) / friction) * (power - 1) / power
-    return math.exp(pace) * friction / 0.35, math.exp(pace / (power - 1))
+    pace = math.log(0.35 * max(speed, 1) / friction) / (power - 1)
+    return friction * math.exp(pace * power), math.exp(pace)
 
 
-class Run:
+class Walker:
+    """Whoever goes through Instagram on the phone: waits, presses, finds, and notices when it must not go on."""
+
     def __init__(self, phone, plan, log, stop, diary):
         """phone is a Hands object, plan is a dict, log takes a line, stop is an Event, diary remembers."""
         self.phone, self.plan, self.log, self.stop, self.diary = phone, plan, log, stop, diary
-        self.taste = diary.taste(plan["topic"], plan["skip"])
-        self.counts = {place: [0, 0] for place in NAMES}  # posts on the topic, posts
-        self.liked = self.missed = self.ads = 0
-        self.likes_off = self.restarted = False
-        self.since_check = 0
-        self.grip = diary.record.get("grip", 1.0)  # how far lists really roll on this phone, compared to the formula
-        self.above = None    # the author of a post so tall that its name is already off the screen
-        self.aim = None      # what the last throw was aimed at, to correct the grip
-        self.flips = True
-        self.began = time.monotonic()
-        self.goal = plan["feed"] + plan["reels"] + plan["search"]
 
-    # Small steps
+    def start(self):
+        """The first lines of the log."""
+
+    def go(self):
+        """Does the whole work. Returns False when a part was skipped."""
+        raise NotImplementedError
+
+    def total(self, head):
+        """The last lines of the log, whatever happened."""
+
+    def remember(self):
+        """Puts the outcome into the diary."""
 
     def rest(self, least, most=None):
         if self.stop.wait(random.uniform(least, most or least)):
@@ -92,39 +95,124 @@ class Run:
         wide, tall = (node.right - node.left) // 5, (node.bottom - node.top) // 5
         self.phone.tap(x + random.randint(-wide, wide), y + random.randint(-tall, tall))
 
+    def find(self, nodes, what):
+        """By id, and by the exact name when Instagram has renamed its ids."""
+        ids = IDS.get(what, set())
+        found = [node for node in nodes if node.id in ids]
+        if not found and what in WORDS:
+            found = [node for node in nodes if any(word in WORDS[what] for word in node.words)]
+            if what in NAMES:
+                # The names of the tabs are common words, so only the bottom row counts.
+                found = [node for node in found if node.middle[1] > self.phone.size[1] * 0.88]
+            if what == "like":
+                found = [node for node in found if node.right - node.left < self.phone.size[0] * 0.25]
+        return found
+
+    def guard(self, nodes):
+        """Raises when Instagram itself says that going on makes no sense."""
+        if any(word in WORDS["login"] for node in nodes for word in node.words):
+            raise NeedsPerson("В Instagram не выполнен вход. Войди на телефоне и запусти ещё раз")
+        # A post may say "try again later" too. A window that says it covers the like button and the tabs.
+        if self.find(nodes, "like") or self.find(nodes, "feed"):
+            return
+        for node in nodes:
+            for word in node.words:
+                if any(word.startswith(one) for one in WORDS["limited"]):
+                    raise Limited("Instagram ограничил действия: «%s». Дай аккаунту отдохнуть, хотя бы сутки"
+                                  % (node.text or node.desc)[:120])
+                if any(one in word for one in WORDS["check"]):
+                    raise NeedsPerson("Instagram просит проверку: «%s». Пройди её сам на телефоне" % (node.text or node.desc)[:120])
+
+    @staticmethod
+    def refusal(nodes):
+        """The button that closes a window put on top."""
+        return next((node for node in nodes for word in node.words if word in WORDS["refuse"]), None)
+
+    def require_vpn(self):
+        if not self.phone.vpn():
+            self.phone.close(PACKAGE)
+            raise Problem("VPN на телефоне выключен, Instagram закрыт. Включи приложение с прокси и запусти ещё раз")
+
+
+class Run(Walker):
+    """A warm-up."""
+
+    def __init__(self, phone, plan, log, stop, diary):
+        super().__init__(phone, plan, log, stop, diary)
+        self.taste = diary.taste(plan["topic"], plan["skip"])
+        self.counts = {place: [0, 0] for place in NAMES}  # posts on the topic, posts
+        self.liked = self.missed = self.ads = 0
+        self.likes_off = self.restarted = False
+        self.since_check = 0
+        # How far lists really roll on this phone, compared to the formula, and how many times that was measured.
+        self.grip, self.known = diary.record.get("roll", (1.0, 0))
+        self.above = None    # the author of a post so tall that its name is already off the screen
+        self.aim = None      # what the last throw was aimed at, to correct the grip and to notice a skipped post
+        self.flips = True
+        self.began = time.monotonic()
+        self.goal = plan["feed"] + plan["reels"] + plan["search"]
+
+    # Small steps
+
     def swipe(self, start, end):
         width, height = self.phone.size
         x = width * random.uniform(0.45, 0.6)
         self.phone.swipe(x, height * start, x + width * random.uniform(-0.03, 0.03), height * end, random.randint(180, 280))
 
     def roll(self, way, target=None):
-        """Throws the feed up by a part of the screen, the way a thumb does: a short flick, the rest is inertia."""
+        """Throws the feed by a part of the screen, up when way is positive: a short flick, the rest is inertia."""
         width, height = self.phone.size
-        way = max(0.08, min(0.95, way))
-        length = way * height / self.grip
-        drag = min(length * random.uniform(0.4, 0.55), height * 0.5)
-        speed, rolling = throw(length - drag, self.phone.density)
-        drag += self.phone.density / 20  # the first 8 dp only wake the list up
-        start = height * random.uniform(0.7, 0.8)
+        length = max(0.08, min(0.95, abs(way))) * height
+        # Under the finger the list moves exactly as far as the finger, only the rolling after it differs between
+        # phones. Until that is measured, the finger moves a little longer and does most of the way itself.
+        hold = random.uniform(0.15, 0.22) if self.known >= 2 else random.uniform(0.32, 0.4)
+        slow, fast = 100, 20000
+        for _ in range(30):
+            speed = (slow + fast) / 2
+            drag = min(speed * hold, height * 0.5)
+            glide, rolling = rolls(speed, self.phone.density)
+            slow, fast = (slow, speed) if drag + glide * self.grip > length else (speed, fast)
+        up = 1 if way > 0 else -1
+        start = height * (random.uniform(0.7, 0.8) if way > 0 else random.uniform(0.25, 0.32))
         x = width * random.uniform(0.5, 0.75)
-        self.phone.swipe(x, start, x + width * random.uniform(-0.06, 0.03), start - drag, max(60, int(drag / speed * 1000)))
-        self.aim = (target.text or target.desc, target.top, length) if target else None
-        self.rest(rolling + 0.15, rolling + 0.6)
+        slop = self.phone.density / 20  # the first 8 dp only wake the list up
+        self.phone.swipe(x, start, x + width * random.uniform(-0.06, 0.03), start - up * (drag + slop),
+                         max(60, int((drag + slop) / speed * 1000)))
+        self.aim = (target.text or target.desc, target.top, drag, glide) if target else None
+        self.rest(rolling + 0.05, rolling + 0.25)
 
     def measure(self, nodes):
-        """Compares the last throw with where its target really is now."""
+        """Compares the last throw with where its target really is now. False when the target was rolled past."""
         if not self.aim:
-            return
-        (name, top, length), self.aim = self.aim, None
+            return True
+        (name, top, drag, glide), self.aim = self.aim, None
         now = next((node for node in nodes if node.id in IDS["author"] and (node.text or node.desc) == name), None)
-        if now:
-            seen = (top - now.top) / length
-            self.grip += (seen - self.grip) * 0.5
-        elif self.find(nodes, "like"):
-            self.grip *= 1.2  # rolled past it
-        self.grip = max(0.4, min(2.0, self.grip))
+        if not now:
+            if not self.find(nodes, "like"):
+                return True
+            self.learn_grip(max(self.grip * 1.3, (top - drag) / glide))
+            return False
+        # A short roll says little: a few pixels of error would look like a different phone.
+        if glide > self.phone.size[1] * 0.04:
+            self.learn_grip((top - now.top - drag) / glide)
+        return True
+
+    def learn_grip(self, seen):
+        seen = max(0.3, min(4.0, seen))
+        self.grip += (seen - self.grip) * (1 if not self.known else 0.5 if self.known < 3 else 0.25)
+        self.known += 1
         with self.diary.lock:
-            self.diary.record["grip"] = round(self.grip, 3)
+            self.diary.record["roll"] = (round(self.grip, 3), min(self.known, 100))
+
+    def back(self, name, nodes):
+        """Returns to a post the feed has rolled past, as a person would. Gives the screen as it is then."""
+        for _ in range(3):
+            self.roll(-0.5)
+            nodes = self.look()
+            if any(node.id in IDS["author"] and (node.text or node.desc) == name for node in nodes):
+                self.log("пролистнул лишнее, вернулся")
+                break
+        return nodes
 
     def look(self):
         """The nodes on the screen, with whatever Instagram put on top already closed."""
@@ -133,19 +221,9 @@ class Run:
             if self.stop.is_set():
                 raise Stopped
             package, nodes = self.phone.read()
-            said = [(word, node) for node in nodes for word in node.words]
-            words = {word for word, _ in said}
-            limit = next((node for word, node in said if any(word.startswith(one) for one in WORDS["limited"])), None)
-            # A post may say "try again later" too. A window that says it covers the like button and the tabs.
-            if limit and package == PACKAGE and not self.find(nodes, "like") and not self.find(nodes, "feed"):
-                raise Limited("Instagram ограничил действия: «%s». Дай аккаунту отдохнуть, хотя бы сутки"
-                              % (limit.text or limit.desc)[:120])
-            check = next((node for word, node in said if any(one in word for one in WORDS["check"])), None)
-            if check and package == PACKAGE and not self.find(nodes, "like") and not self.find(nodes, "feed"):
-                raise NeedsPerson("Instagram просит проверку: «%s». Пройди её сам на телефоне" % (check.text or check.desc)[:120])
-            if package == PACKAGE and words & set(WORDS["login"]):
-                raise NeedsPerson("В Instagram не выполнен вход. Войди на телефоне и запусти ещё раз")
-            refuse = next((node for word, node in said if word in WORDS["refuse"]), None)
+            if package == PACKAGE:
+                self.guard(nodes)
+            refuse = self.refusal(nodes)
             if refuse and (package != PACKAGE or not self.find(nodes, "like")):
                 self.log("закрываю окно: «%s»" % (refuse.text or refuse.desc))
                 self.tap(refuse)
@@ -162,25 +240,12 @@ class Run:
             self.rest(1.2)
         raise Problem("Instagram не остаётся на экране. Посмотри, что поверх него")
 
-    def find(self, nodes, what):
-        """By id, and by the exact name when Instagram has renamed its ids."""
-        ids = IDS.get(what, set())
-        found = [node for node in nodes if node.id in ids]
-        if not found and what in WORDS:
-            found = [node for node in nodes if any(word in WORDS[what] for word in node.words)]
-            if what in NAMES:
-                # The names of the tabs are common words, so only the bottom row counts.
-                found = [node for node in found if node.middle[1] > self.phone.size[1] * 0.88]
-            if what == "like":
-                found = [node for node in found if node.right - node.left < self.phone.size[0] * 0.25]
-        return found
-
     def tab(self, name):
         for attempt in range(3):
             found = self.find(self.look(), name)
             if found:
                 self.tap(found[-1])
-                self.rest(1.2, 1.8)
+                self.rest(0.8, 1.2)
                 return
             # A post opened over the tabs hides them.
             self.phone.key("BACK")
@@ -243,7 +308,7 @@ class Run:
             y = (max(node.top, height * 0.12) + min(node.bottom, height * 0.88)) / 2 + height * random.uniform(-0.04, 0.04)
             self.phone.swipe(width * random.uniform(0.74, 0.84), y, width * random.uniform(0.18, 0.3),
                              y + height * random.uniform(-0.015, 0.015), random.randint(150, 260))
-            self.rest(*((1.3, 2.8) if score >= SURE else (0.8, 1.6)))
+            self.rest(*((0.5, 1.1) if score >= SURE else (0.35, 0.7)))
             now = self.post(self.look())
             if not now or now.name != post.name:
                 self.log("вместо следующего фото открылось что-то другое, фото больше не листаю")
@@ -290,7 +355,7 @@ class Run:
             self.log("%s: %s, %s" % (name, why, excuse))
             return
         self.tap(post.like)
-        for wait in (0.7, 1.2):
+        for wait in (0.4, 1.2):
             self.rest(wait)
             after = self.post(self.look())
             if after and after.liked:
@@ -316,7 +381,9 @@ class Run:
         signed = False
         while got < goal and not (until and time.monotonic() >= until):
             nodes = self.look()
-            self.measure(nodes)
+            aimed = self.aim and self.aim[0]
+            if not self.measure(nodes):
+                nodes = self.back(aimed, nodes)
             post = self.post(nodes)
             signed = signed or any(node.id in IDS["author"] for node in nodes)
             # In the feed a post without its author on the screen is the rest of the one above.
@@ -362,7 +429,7 @@ class Run:
                 if ads > goal + 5:
                     self.log("%s: одна реклама, посмотрел %d из %d" % (name, got, goal))
                     return False
-                self.rest(0.5, 1)
+                self.rest(0.15, 0.4)
                 self.next(post)
                 continue
             if self.diary.seen_before(post.key):
@@ -372,7 +439,7 @@ class Run:
                 if old > goal + 12:
                     self.log("%s: новых постов нет, посмотрел %d из %d" % (name, got, goal))
                     return False
-                self.rest(0.4, 0.9)
+                self.rest(0.1, 0.3)
                 self.next(post)
                 continue
             got += 1
@@ -429,7 +496,7 @@ class Run:
         self.above = None
         if post.full:
             self.swipe(0.78, 0.22)
-            self.rest(0.9, 1.3)
+            self.rest(0.6, 0.9)
             return
         # Without the next author in sight, the buttons just seen must at least leave the screen.
         height = self.phone.size[1]
@@ -495,6 +562,16 @@ class Run:
 
     # The whole
 
+    def start(self):
+        plan = self.plan
+        self.log("старт: сам решаю, %d мин" % plan["minutes"] if plan["minutes"]
+                 else "старт: лента %d, рилсы %d, поиск %d" % (plan["feed"], plan["reels"], plan["search"]))
+        self.log("лайки по теме: %s, не больше %d" % (", ".join(plan["topic"]), plan["max_likes"]) if plan["by_topic"]
+                 else "лайк на каждый третий, не больше %d" % plan["max_likes"])
+
+    def remember(self):
+        self.diary.finish(self.counts, self.liked)
+
     def check_vpn(self):
         if not self.plan["need_vpn"]:
             return
@@ -503,17 +580,11 @@ class Run:
             self.since_check = 0
             self.require_vpn()
 
-    def require_vpn(self):
-        if not self.phone.vpn():
-            self.phone.close(PACKAGE)
-            raise Problem("VPN на телефоне выключен, Instagram закрыт. Включи приложение с прокси и запусти ещё раз")
-
     def enter(self):
         self.phone.open(PACKAGE)
         self.rest(2.5, 3.2)
 
     def go(self):
-        """Returns False when a part was skipped."""
         self.phone.prepare()
         if self.plan["need_vpn"]:
             self.require_vpn()
@@ -606,9 +677,14 @@ class Hands:
                     raise
             time.sleep(wait)
 
-    def identity(self):
-        """The same phone has different names in adb over the cable and over Wi-Fi."""
-        return self.shell("getprop", "ro.serialno").strip() or self.serial
+    def being_read(self):
+        """Whether somebody already reads this phone's screen: a second reader would only kill the first."""
+        try:
+            return bool(re.search(r"app_process\S*\s+/\s+Reader\b", self.shell("ps", "-A", "-o", "ARGS")))
+        except Problem as problem:
+            if problem.retry and problem.unsent:
+                raise
+            return False  # an old phone whose ps knows nothing of this
 
     def prepare(self):
         found = re.findall(r"size: (\d+)x(\d+)", self.shell("wm", "size"))

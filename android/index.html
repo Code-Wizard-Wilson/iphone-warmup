@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
 <link rel="icon" href="data:,">
-<title>Телефон</title>
+<title>Телефоны</title>
 <style>
   :root {
     color-scheme: light;
@@ -39,35 +39,34 @@
 
   .card { border: 1px solid var(--line); border-radius: 16px; background: var(--card); padding: 16px; }
   #login { max-width: 420px; margin: 12vh auto 0; padding: 0 16px; }
-  #app { display: grid; grid-template-columns: minmax(300px, auto) minmax(320px, 520px); justify-content: center; gap: 20px;
-         padding: 16px max(16px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
-
-  #stage { position: relative; display: grid; place-items: center; background: #111; border-radius: 18px; overflow: hidden;
-           height: calc(100dvh - 190px); min-height: 380px; aspect-ratio: 9 / 20; max-width: 100%; margin: 0 auto; }
-  #stage.wide { height: auto; min-height: 0; width: min(62vw, 1100px); aspect-ratio: 20 / 9; }
-  #stage canvas { max-width: 100%; max-height: 100%; width: 100%; height: 100%; object-fit: contain; touch-action: none; user-select: none;
-                  -webkit-user-select: none; -webkit-touch-callout: none; cursor: pointer; display: block; }
-  #stage canvas:focus-visible { outline-offset: -3px; }
-  #veil { position: absolute; inset: 0; display: grid; place-content: center; padding: 24px; text-align: center; color: #f3ede2; background: rgba(17, 17, 17, 0.78); }
-  #stage:fullscreen { width: 100vw; height: 100vh; aspect-ratio: auto; border-radius: 0; }
-  #facts { display: flex; justify-content: space-between; gap: 10px; margin: 8px 4px; min-height: 19px; }
-  .keys { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-  .keys button { font-size: 18px; }
-
-  .tabs { display: flex; gap: 6px; margin-bottom: 12px; }
-  .tabs button { flex: 1; padding: 0 6px; background: transparent; color: var(--muted); }
-  .tabs button[aria-selected=true] { background: #fff; color: var(--text); border-color: var(--gold); }
-  #flash { position: sticky; top: 8px; z-index: 5; margin-bottom: 12px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
-  #memory { margin-top: 22px; }
+  #app { display: flex; flex-direction: column; height: 100dvh; }
+  #top { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px max(12px, env(safe-area-inset-right)) 10px max(12px, env(safe-area-inset-left)); }
+  #top button { background: transparent; color: var(--muted); }
+  #top button[aria-selected=true] { background: #fff; color: var(--text); border-color: var(--gold); }
+  #flash { position: fixed; top: 60px; left: 50%; translate: -50%; z-index: 5; max-width: calc(100vw - 24px); padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+  [data-panel=screens] { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  [data-panel].card { width: min(560px, 100% - 24px); margin: 0 auto 24px; }
+  #columns { flex: 1; min-height: 0; display: flex; }
+  .column { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; }
+  .column + .column { border-left: 1px solid var(--line); }
+  .column > header { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 12px 8px; }
+  .column b { display: block; font-weight: 600; }
+  .column iframe { flex: 1; width: 100%; border: 0; }
+  .column > p { padding: 24px 12px; text-align: center; }
+  #none, #waiting { padding: 0 12px; }
+  #none { margin: 12vh auto; max-width: 460px; text-align: center; }
+  #pick { display: none; }
   .phone { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
   .phone b { display: block; font-weight: 600; }
-  pre { margin: 12px 0 0; padding: 12px; max-height: 340px; overflow: auto; border-radius: 10px; background: #f3eee3; font: 12px/1.6 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
   #link { font: 13px/1.4 ui-monospace, Menlo, Consolas, monospace; overflow-wrap: anywhere; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
 
-  @media (max-width: 820px) {
-    #app { grid-template-columns: minmax(0, 1fr); gap: 14px; padding-top: 10px; }
-    #stage { height: calc(100dvh - 150px); }
-    #stage.wide { width: 100%; }
+  /* Two phones side by side do not fit on a phone: one at a time there. */
+  @media (max-width: 759px) {
+    #pick { display: flex; gap: 6px; padding: 0 12px 8px; }
+    #pick button { flex: 1; min-width: 0; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #pick button[aria-pressed=true] { border-color: var(--gold); }
+    .column:not(.now) { display: none; }
+    .column { border: 0 !important; }
   }
 </style>
 </head>
@@ -75,7 +74,7 @@
 
 <main id="login" hidden>
   <form class="card" id="login-form">
-    <h1>Телефон</h1>
+    <h1>Телефоны</h1>
     <p>Открой ссылку, которую напечатала программа, или впиши ключ из неё.</p>
     <label><span>Ключ</span><input type="password" id="key" autocomplete="current-password" required></label>
     <button class="main">Войти</button>
@@ -84,114 +83,19 @@
 </main>
 
 <main id="app" hidden>
-  <section aria-label="Экран телефона">
-    <div id="stage">
-      <canvas id="screen" width="360" height="800" tabindex="0" aria-label="Экран телефона. Нажимай и печатай прямо здесь"></canvas>
-      <div id="veil"><p id="veil-text">Подключаюсь</p></div>
-    </div>
-    <div id="facts" class="soft"><span id="where"></span><span id="speed"></span></div>
-    <div class="keys">
-      <button data-key="back" aria-label="Назад">◁</button>
-      <button data-key="home" aria-label="Домой">○</button>
-      <button data-key="recent" aria-label="Недавние">□</button>
-    </div>
+  <div id="top" role="tablist">
+    <button role="tab" data-tab="screens" aria-selected="true">Экраны</button>
+    <button role="tab" data-tab="phones" aria-selected="false">Подключить телефон</button>
+    <button role="tab" data-tab="access" aria-selected="false">Доступ из интернета</button>
+  </div>
+  <div id="flash" role="status" hidden></div>
+
+  <section data-panel="screens">
+    <div id="none" hidden><p id="none-text"></p><button class="main" id="how">Как подключить</button></div>
+    <p id="waiting" class="soft" hidden></p>
+    <div id="pick" hidden></div>
+    <div id="columns"></div>
   </section>
-
-  <section>
-    <div id="flash" role="status" hidden></div>
-    <div class="tabs" role="tablist">
-      <button role="tab" data-tab="hands" aria-selected="true">Управление</button>
-      <button role="tab" data-tab="warm" aria-selected="false">Прогрев</button>
-      <button role="tab" data-tab="phones" aria-selected="false">Телефоны</button>
-      <button role="tab" data-tab="access" aria-selected="false">Доступ</button>
-    </div>
-
-    <div class="card" data-panel="hands">
-      <h2>Набрать текст</h2>
-      <form class="row" id="typing">
-        <label style="flex: 1 1 180px"><span>Уйдёт в поле, которое открыто на телефоне</span><input type="text" id="text" autocomplete="off"></label>
-        <button class="main" style="margin-bottom: 10px">Набрать</button>
-      </form>
-      <div class="row">
-        <button data-key="enter">Enter</button>
-        <button data-key="backspace">Стереть</button>
-        <button id="clipboard">Взять буфер телефона</button>
-      </div>
-      <h2>Кнопки</h2>
-      <div class="row">
-        <button data-key="power">Питание</button>
-        <button data-key="volume_down">Тише</button>
-        <button data-key="volume_up">Громче</button>
-        <button data-send="notifications">Шторка</button>
-        <button data-send="rotate">Повернуть</button>
-        <button id="dark">Погасить экран телефона</button>
-      </div>
-      <h2>Картинка</h2>
-      <div class="row">
-        <label style="flex-basis: 100%"><span>Качество</span>
-          <select id="quality" style="width: 100%">
-            <option value="auto">Само, по скорости сети</option>
-            <option value="max">Как на телефоне</option>
-            <option value="high">Высокое</option>
-            <option value="medium">Среднее</option>
-            <option value="low">Низкое</option>
-            <option value="tiny">Самое низкое</option>
-          </select></label>
-        <button id="shot">Сохранить снимок</button>
-        <button id="full">Во весь экран</button>
-      </div>
-    </div>
-
-    <div class="card" data-panel="warm" hidden>
-      <h2>Прогрев Instagram</h2>
-      <form id="run">
-        <label class="tick"><input type="radio" name="mode" value="auto" checked> Сам решает, по времени</label>
-        <label class="tick"><input type="radio" name="mode" value="steady"> Постоянно, заходами с паузами</label>
-        <label class="tick"><input type="radio" name="mode" value="upto"> Случайно, до числа</label>
-        <label class="tick"><input type="radio" name="mode" value="exact"> Свои числа</label>
-        <div class="row" data-mode="auto steady" style="margin-top: 8px">
-          <label><span id="minutes-name">Сколько минут</span><input type="number" id="minutes" min="1" max="120" value="10"></label>
-          <label data-mode="steady" hidden><span>Пауза, минут</span><input type="number" id="pause" min="0" max="1440" value="60"></label>
-        </div>
-        <div class="row" data-mode="steady" hidden>
-          <label><span>С какого часа</span><input type="time" id="since" value="10:00"></label>
-          <label><span>До какого</span><input type="time" id="until" value="22:00"></label>
-        </div>
-        <p class="soft" data-mode="steady" hidden>Идёт, пока не остановишь, и продолжается после перезапуска программы. Одинаковые часы значат круглые сутки.</p>
-        <div class="row" data-mode="upto exact" style="margin-top: 8px" hidden>
-          <label><span>Лента</span><input type="number" id="feed" min="0" max="100" value="5"></label>
-          <label><span>Рилсы</span><input type="number" id="reels" min="0" max="100" value="5"></label>
-          <label><span>Поиск</span><input type="number" id="search" min="0" max="100" value="5"></label>
-        </div>
-        <label><span>Что искать. Несколько запросов через запятую</span><input type="text" id="query" value="нейросети" maxlength="300"></label>
-        <label class="tick"><input type="radio" name="likes" value="topic" checked> Лайкать по теме</label>
-        <label class="tick"><input type="radio" name="likes" value="third"> Лайкать каждый третий</label>
-        <label style="margin-top: 8px"><span>Слова темы. Пусто: берутся слова поиска</span><input type="text" id="topic" maxlength="300"></label>
-        <label><span>Не лайкать, если есть слова. Необязательно</span><input type="text" id="skip" maxlength="300"></label>
-        <div class="row">
-          <label><span id="max-name">Лайков за прогон не больше</span><input type="number" id="max" min="0" max="100" value="10"></label>
-          <label><span>Лайков за день не больше</span><input type="number" id="day" min="0" max="200" value="30"></label>
-        </div>
-        <label class="tick" style="margin-bottom: 12px"><input type="checkbox" id="vpn"> Только при включённом VPN или прокси-приложении</label>
-        <div class="row">
-          <button class="main" id="go">Запустить</button>
-          <button type="button" id="stop" disabled>Остановить</button>
-        </div>
-      </form>
-      <p id="steady" style="margin-top: 12px" hidden></p>
-      <p id="result" style="margin-top: 12px" hidden></p>
-      <pre id="log" hidden></pre>
-      <div id="memory" hidden>
-        <h2>Чему научился</h2>
-        <p id="learned-history"></p>
-        <p id="learned-words"></p>
-        <p class="soft" id="liked-today"></p>
-        <button id="forget">Забыть и учиться заново</button>
-      </div>
-      <h2>Если сбилось</h2>
-      <p class="soft">Файл покажет, какие кнопки и тексты программа нашла на экране. В нём всё, что сейчас на экране, поэтому сначала открой обычный пост.</p>
-      <button id="sees">Что видит программа</button>
-    </div>
 
     <div class="card" data-panel="phones" hidden>
       <h2>Подключённые</h2>
@@ -217,7 +121,7 @@
 
     <div class="card" data-panel="access" hidden>
       <h2>Из интернета</h2>
-      <p>Ссылка откроет этот телефон с любого устройства. Компьютер должен быть включён.</p>
+      <p>Ссылка откроет все телефоны с любого устройства. Компьютер должен быть включён.</p>
       <div id="tunnel-on" hidden>
         <p id="link"></p>
         <p class="soft" id="visited"></p>
@@ -229,22 +133,15 @@
       </form>
       <p class="bad" id="tunnel-problem" style="margin-top: 10px" hidden></p>
       <h2>Ключ</h2>
-      <p>В ссылке ключ. Кто её получит, сможет управлять телефоном. Новый ключ отключит всех, кроме тебя.</p>
+      <p>В ссылке ключ. Кто её получит, сможет управлять телефонами. Новый ключ отключит всех, кроме тебя.</p>
       <button id="new-key">Сменить ключ</button>
     </div>
-  </section>
 </main>
 
 <script>
 const $ = (id) => document.getElementById(id);
 const all = (what) => [...document.querySelectorAll(what)];
-const screen_ = $('screen'), paint = screen_.getContext('2d', { alpha: false });
-let state = null, serial = localStorage.getItem('phone') || '';
-let socket = null, socketSerial = '', tries = 0, retry = 0, pictures = typeof VideoDecoder === 'undefined';
-let decoder = null, about = null, waitKey = true, gotFrame = false, status = null;
-let shown = 0, told = 0, frames = 0, bytes = 0, dark = false, wantClipboard = false;
-
-// Talking to the program
+let state = null, now = localStorage.getItem('column') || '';
 
 async function ask(path, body) {
   let answer;
@@ -273,7 +170,7 @@ async function press(button, work) {
 
 // Coming in
 
-function outside() { state = null; hangUp(); $('app').hidden = true; $('login').hidden = false; }
+function outside() { state = null; columns.forEach((one) => one.box.remove()); columns.clear(); $('app').hidden = true; $('login').hidden = false; }
 async function login(key) {
   await ask('/api/login', { key });
   $('login').hidden = true; $('app').hidden = false; $('key').value = '';
@@ -285,295 +182,96 @@ $('login-form').onsubmit = async (event) => {
   try { await login($('key').value.trim().split('#key=').pop()); } catch (problem) { $('login-problem').textContent = problem.message; }
 };
 
-// State
+// One column for one phone. What is in it comes from the program of that phone, this page only gives it a place.
 
-let lost = false;
-async function refresh() {
-  try { state = await ask('/api/state'); } catch (problem) {
-    if (!$('app').hidden) { lost = true; veil(problem.message); }
-    return;
+const columns = new Map();
+const states = { device: 'готов', unauthorized: 'нажми на телефоне «Разрешить»', offline: 'не отвечает, переткни кабель', authorizing: 'подключается', 'no permissions': 'нет прав на USB', none: 'не подключён' };
+function column(name) {
+  const box = document.createElement('article'), head = document.createElement('header'), text = document.createElement('div');
+  const title = document.createElement('b'), note = document.createElement('span'), power = document.createElement('button'), why = document.createElement('p');
+  box.className = 'column'; box.dataset.phone = name; note.className = 'soft';
+  power.onclick = () => press(power, () => ask('/api/worker', { name, on: power.dataset.on !== '1' }));
+  text.append(title, note); head.append(text, power); box.append(head, why);
+  return { box, title, note, power, why, frame: null };
+}
+function drawColumns() {
+  const workers = state.workers;
+  for (const [name, one] of columns) if (!workers.some((worker) => worker.name === name)) { one.box.remove(); columns.delete(name); }
+  if (!workers.some((worker) => worker.name === now)) now = workers.length ? workers[0].name : '';
+  for (const worker of workers) {
+    if (!columns.has(worker.name)) { const fresh = column(worker.name); columns.set(worker.name, fresh); $('columns').append(fresh.box); }
+    const one = columns.get(worker.name);
+    one.box.classList.toggle('now', worker.name === now); one.box.setAttribute('aria-label', worker.title);
+    one.title.textContent = worker.title;
+    one.note.textContent = (worker.state === 'device' ? (worker.wireless ? 'Wi-Fi ' + worker.serial : 'кабель') : states[worker.state] || worker.state) + (worker.port ? ', порт ' + worker.port : '');
+    one.power.dataset.on = worker.on ? '1' : '0'; one.power.textContent = worker.on ? 'Выключить' : 'Включить';
+    one.power.title = 'Останавливает и включает программу только этого телефона';
+    // The frame lives as long as the program behind it.
+    if (worker.ready && !one.frame) { one.frame = document.createElement('iframe'); one.frame.title = 'Телефон ' + worker.title; one.frame.allow = 'fullscreen; clipboard-read; clipboard-write'; one.frame.src = '/phone/' + worker.name + '/'; one.box.append(one.frame); }
+    if (!worker.ready && one.frame) { one.frame.remove(); one.frame = null; }
+    one.why.hidden = worker.ready; one.why.className = worker.problem ? 'bad' : 'soft';
+    one.why.textContent = !worker.on ? 'Программа этого телефона выключена. Другие телефоны работают' : worker.problem || 'Запускаю программу этого телефона';
   }
-  lost = false;
-  $('app').hidden = false; $('login').hidden = true;
-  const ready = state.phones.filter((phone) => phone.state === 'device');
-  if (!ready.some((phone) => phone.serial === serial)) serial = ready.length ? ready[0].serial : '';
-  render(); look();
+  $('pick').hidden = workers.length < 2;
+  if ($('pick').dataset.now !== JSON.stringify([workers.map((one) => one.title), now])) {
+    $('pick').dataset.now = JSON.stringify([workers.map((one) => one.title), now]);
+    $('pick').replaceChildren(...workers.map((worker) => { const one = document.createElement('button'); one.textContent = worker.title; one.setAttribute('aria-pressed', worker.name === now); one.onclick = () => { now = worker.name; localStorage.setItem('column', now); drawColumns(); }; return one; }));
+  }
+  const unready = state.phones.filter((phone) => phone.state !== 'device' && !workers.some((worker) => worker.serial === phone.serial)).map((phone) => phone.name + ': ' + (states[phone.state] || phone.state));
+  $('none').hidden = workers.length > 0;
+  $('none-text').textContent = unready.join('. ') || state.problem || 'Телефонов пока нет';
+  const news = workers.length ? unready : [];
+  if (state.missing) news.push('Постоянный режим включён и ждёт телефон' + (state.missing > 1 ? 'ы: ' + state.missing : '') + '. Когда он подключится, прогрев продолжится сам');
+  $('waiting').hidden = !news.length; $('waiting').textContent = news.join('. ');
 }
 
-const states = { device: 'готов', unauthorized: 'нажми на телефоне «Разрешить»', offline: 'не отвечает, переткни кабель', authorizing: 'подключается', 'no permissions': 'нет прав на USB' };
-function render() {
+async function refresh() {
+  try { state = await ask('/api/state'); } catch (problem) { if (!$('app').hidden) flash(problem.message, true); return; }
+  $('app').hidden = false; $('login').hidden = true;
+  drawColumns(); drawPhones(); drawTunnel();
+}
+
+function drawPhones() {
   const list = state.phones.map((phone) => {
     const row = document.createElement('div'), text = document.createElement('div'), name = document.createElement('b'), note = document.createElement('span');
     row.className = 'phone'; name.textContent = phone.name; note.className = 'soft';
     note.textContent = (phone.wireless ? 'Wi-Fi ' + phone.serial : 'кабель') + ', ' + (states[phone.state] || phone.state);
     text.append(name, note); row.append(text);
-    const buttons = document.createElement('div'); buttons.className = 'row';
-    if (phone.state === 'device') {
-      const open = document.createElement('button');
-      open.textContent = phone.serial === serial ? 'Открыт' : 'Открыть'; open.disabled = phone.serial === serial;
-      open.onclick = () => { serial = phone.serial; localStorage.setItem('phone', serial); render(); look(); };
-      buttons.append(open);
-      if (!phone.wireless) {
-        const free = document.createElement('button'); free.textContent = 'На Wi-Fi';
-        free.onclick = () => press(free, async () => { flash('Перевожу на Wi-Fi'); const done = await ask('/api/unplug', { serial: phone.serial }); choose(done); });
-        buttons.append(free);
-      }
+    if (phone.state === 'device' && !phone.wireless) {
+      const free = document.createElement('button'); free.textContent = 'На Wi-Fi';
+      free.onclick = () => press(free, async () => { flash('Перевожу на Wi-Fi'); flash((await ask('/api/unplug', { serial: phone.serial })).text); });
+      row.append(free);
     }
-    row.append(buttons); return row;
+    return row;
   });
   if (!list.length) { const none = document.createElement('p'); none.textContent = state.problem || 'Телефонов пока нет. Подключи одним из способов ниже'; list.push(none); }
   // Redrawing under a finger would lose the press.
-  if (JSON.stringify([state.phones.map((p) => [p.serial, p.state]), serial, state.problem]) !== $('phones').dataset.now) {
-    $('phones').dataset.now = JSON.stringify([state.phones.map((p) => [p.serial, p.state]), serial, state.problem]);
-    $('phones').replaceChildren(...list);
-  }
-  const phone = state.phones.find((one) => one.serial === serial);
-  $('where').textContent = phone ? phone.name + (phone.wireless ? ', Wi-Fi' : ', кабель') : '';
+  const view = JSON.stringify([state.phones.map((phone) => [phone.serial, phone.state]), state.problem]);
+  if (view !== $('phones').dataset.now) { $('phones').dataset.now = view; $('phones').replaceChildren(...list); }
+}
 
-  const job = phone && phone.job, running = !!job && job.state === 'running';
-  const steady = phone && phone.steady, lasts = !!steady && steady.on;
-  $('go').disabled = running || lasts || !phone; $('stop').disabled = !running && !lasts;
-  $('steady').hidden = !(lasts || (steady && steady.note) || (!phone && state.missing)); $('steady').className = steady && steady.note && !lasts ? 'bad' : '';
-  if (!phone) $('steady').textContent = 'Постоянный режим включён и ждёт телефон. Когда он подключится, прогрев продолжится сам';
-  else if (steady) {
-    $('steady').textContent = !lasts ? 'Постоянный режим остановлен. ' + steady.note
-      : running ? 'Постоянный режим, идёт заход ' + (steady.rounds + 1)
-      : 'Постоянный режим включён, заходов было ' + steady.rounds + '. Следующий ' + when(steady.next) + (steady.note ? '. Причина: ' + steady.note : '');
-  }
-  $('result').hidden = !job || running; $('log').hidden = !job;
-  if (job) {
-    $('result').textContent = job.result; $('result').className = job.state === 'failed' ? 'bad' : '';
-    const log = $('log'), text = job.lines.join('\n');
-    if (log.textContent !== text) { const low = log.scrollHeight - log.scrollTop - log.clientHeight < 30; log.textContent = text; if (low) log.scrollTop = log.scrollHeight; }
-  }
-
-  const memory = phone && phone.memory;
-  $('memory').hidden = !memory || memory.topic == null;
-  if (memory) {
-    $('learned-history').textContent = memory.history.length ? 'Постов по теме в ленте и рилсах, по прогонам: ' + memory.history.map((one) => one + '%').join(', ') : 'Доля темы появится, когда за прогон наберётся хотя бы 5 постов в ленте и рилсах';
-    $('learned-words').textContent = memory.learned.length ? 'Слова, которые идут с темой: ' + memory.learned.join(', ') : 'Слов, которые идут с темой, пока нет: нужно больше постов';
-    $('liked-today').textContent = 'Лайков сегодня: ' + memory.liked_today;
-    $('forget').disabled = running;
-  }
-
+function drawTunnel() {
   const tunnel = state.tunnel;
   $('tunnel-on').hidden = !tunnel.open; $('tunnel-off').hidden = tunnel.open;
   $('link').textContent = tunnel.address && !tunnel.ready ? 'Адрес получен, соединяюсь с Cloudflare'
     : tunnel.address ? tunnel.address + '/#key=' + state.local_key
     : tunnel.own && tunnel.open ? 'Туннель запущен своей командой. Адрес впиши в config.json, поле public_url' : 'Получаю адрес, это несколько секунд';
   $('copy').disabled = !tunnel.address || !tunnel.ready;
-  $('visited').textContent = tunnel.visited ? 'Экран по этой ссылке открывали ' + when(tunnel.visited, true) : 'По этой ссылке экран ещё не открывали';
+  $('visited').textContent = tunnel.visited ? 'Экран по этой ссылке открывали ' + when(tunnel.visited) : 'По этой ссылке экран ещё не открывали';
   $('visited').hidden = !tunnel.address || !tunnel.ready;
   $('tunnel-problem').hidden = !tunnel.problem; $('tunnel-problem').textContent = tunnel.problem;
 }
-function when(moment, past) {
-  const date = new Date(moment * 1000), left = moment - Date.now() / 1000;
-  if (!past && left < 60) return 'сейчас начнётся';
+function when(moment) {
+  const date = new Date(moment * 1000);
   return (date.toDateString() === new Date().toDateString() ? 'в ' : date.toLocaleDateString('ru', { day: 'numeric', month: 'long' }) + ' в ') + date.toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
 }
-function choose(done) { if (done.serial) { serial = done.serial; localStorage.setItem('phone', serial); } flash(done.text); }
-
-// The live screen
-
-function veil(text) { $('veil').hidden = !text; $('veil-text').textContent = text || ''; }
-function hangUp() {
-  clearTimeout(retry); retry = 0;
-  const old = socket; socket = null; socketSerial = '';
-  if (old) { old.onclose = old.onmessage = null; old.close(); }
-  closeDecoder(); gotFrame = false;
-}
-function closeDecoder() { if (decoder && decoder.state !== 'closed') decoder.close(); decoder = null; }
-
-function look() {
-  if (document.hidden || lost) return;
-  if (!serial) {
-    hangUp();
-    const waiting = state.phones.find((phone) => phone.state !== 'device');
-    return veil(waiting ? waiting.name + ': ' + (states[waiting.state] || waiting.state) : state.problem || 'Подключи телефон. Как это сделать, написано во вкладке «Телефоны»');
-  }
-  if (socketSerial === serial && (socket || retry)) return;
-  hangUp(); socketSerial = serial; tries = 0; dial();
-}
-
-function dial() {
-  retry = 0; gotFrame = false; shown = told = 0;
-  veil('Включаю экран');
-  const mine = socket = new WebSocket(location.origin.replace(/^http/, 'ws') + '/api/screen?serial=' + encodeURIComponent(serial) + (pictures ? '&pictures=1' : '') + (/^(localhost|127\.)/.test(location.hostname) ? '' : '&far=1'));
-  mine.binaryType = 'arraybuffer';
-  mine.onmessage = (event) => { if (typeof event.data === 'string') hear(JSON.parse(event.data)); else see(event.data); };
-  mine.onclose = () => {
-    if (socket !== mine) return;
-    socket = null; closeDecoder(); gotFrame = false;
-    veil('Связь пропала, подключаюсь снова');
-    retry = setTimeout(dial, Math.min(10000, 500 * 2 ** tries++));
-  };
-}
-function send(message) { if (socket && socket.readyState === 1) socket.send(JSON.stringify(message)); }
-
-function hear(message) {
-  if (message.type === 'video') { about = message; begin(); }
-  else if (message.type === 'status') {
-    status = message;
-    if (message.state === 'starting') { gotFrame = false; veil('Включаю экран'); }
-    else if (message.state === 'waiting') { gotFrame = false; veil(message.text); }
-  } else if (message.type === 'problem') flash(message.text, true);
-  else if (message.type === 'clipboard' && wantClipboard) {
-    wantClipboard = false;
-    if (!message.text) return flash('Буфер телефона пуст');
-    $('text').value = message.text;
-    navigator.clipboard?.writeText(message.text).then(() => flash('Текст из буфера телефона скопирован'), () => flash('Текст из буфера телефона в поле ввода'));
-  }
-}
-
-async function begin() {
-  const mine = about, settings = { codec: about.codec, optimizeForLatency: true };
-  waitKey = true; closeDecoder();
-  // The decoder is ready before the check ends, so that no frame is missed.
-  const fresh = decoder = new VideoDecoder({
-    output: (frame) => { if (decoder === fresh) { draw(frame, frame.displayWidth, frame.displayHeight); shown = frame.timestamp; confirm_(); } frame.close(); },
-    error: () => { if (decoder === fresh) { decoder = null; begin(); send({ type: 'again' }); } },
-  });
-  try { fresh.configure(settings); } catch { return toPictures(); }
-  const check = await VideoDecoder.isConfigSupported(settings).catch(() => ({ supported: false }));
-  if (!check.supported && about === mine) toPictures();
-}
-function toPictures() { pictures = true; hangUp(); socketSerial = serial; dial(); }
-
-function see(data) {
-  const kind = new Uint8Array(data, 0, 1)[0];
-  bytes += data.byteLength;
-  if (kind === 2) {
-    const from = socket;
-    createImageBitmap(new Blob([new Uint8Array(data, 1)], { type: 'image/png' })).then((image) => { if (socket === from) draw(image, image.width, image.height); image.close(); }, () => {});
-    return;
-  }
-  const number = new DataView(data).getUint32(1);
-  if (!decoder || decoder.state !== 'configured' || (waitKey && kind !== 1)) { shown = number; return; }
-  // A decoder that cannot keep up only makes the picture later and later.
-  if (decoder.decodeQueueSize > 30 && kind !== 1) { waitKey = true; shown = number; send({ type: 'again' }); return; }
-  waitKey = false;
-  try { decoder.decode(new EncodedVideoChunk({ type: kind === 1 ? 'key' : 'delta', timestamp: number, data: new Uint8Array(data, 5) })); }
-  catch { waitKey = true; send({ type: 'again' }); }
-}
-
-function draw(image, width, height) {
-  if (screen_.width !== width || screen_.height !== height) {
-    screen_.width = width; screen_.height = height;
-    $('stage').classList.toggle('wide', width > height);
-    $('stage').style.aspectRatio = width + ' / ' + height;
-  }
-  paint.drawImage(image, 0, 0, width, height);
-  frames++; tries = 0;
-  if (!gotFrame) { gotFrame = true; veil(''); }
-}
-// The program watches how late these come. Timers of a hidden tab are slow, so frames confirm themselves.
-let toldAt = 0;
-function confirm_() { if (shown > told && performance.now() - toldAt > 60) { told = shown; toldAt = performance.now(); send({ type: 'shown', number: shown }); } }
-setInterval(confirm_, 80);
-setInterval(() => send({ type: 'here' }), 25000);
-setInterval(() => {
-  const names = { max: 'как на телефоне', high: 'высокое', medium: 'среднее', low: 'низкое', tiny: 'самое низкое' };
-  const quality = pictures || (status && status.state === 'pictures') ? 'снимки вместо видео' : status ? names[status.quality] || '' : '';
-  $('speed').textContent = gotFrame ? quality + ', ' + Math.round(frames / 2) + ' к/с, ' + (bytes * 8 / 2e6).toFixed(1).replace('.', ',') + ' Мбит/с' : '';
-  frames = bytes = 0;
-}, 2000);
-
-let hiddenTimer = 0;
-document.addEventListener('visibilitychange', () => {
-  clearTimeout(hiddenTimer);
-  // Nobody is looking: no need to keep the phone's encoder busy.
-  if (document.hidden) hiddenTimer = setTimeout(hangUp, 20000);
-  else if (state) refresh();
-});
-
-// Hands
-
-const moves = new Map();
-function touch(event, action) {
-  const box = screen_.getBoundingClientRect(), scale = Math.min(box.width / screen_.width, box.height / screen_.height);
-  const x = (event.clientX - box.left - (box.width - screen_.width * scale) / 2) / (screen_.width * scale);
-  const y = (event.clientY - box.top - (box.height - screen_.height * scale) / 2) / (screen_.height * scale);
-  return { type: 'touch', action, id: Math.abs(event.pointerId) % 2 ** 31, session: about ? about.session : 0, x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) };
-}
-screen_.onpointerdown = (event) => {
-  if (event.button || !gotFrame) return;
-  screen_.focus({ preventScroll: true }); screen_.setPointerCapture(event.pointerId);
-  moves.set(event.pointerId, null); send(touch(event, 0));
-};
-screen_.onpointermove = (event) => {
-  if (!moves.has(event.pointerId)) return;
-  if (!moves.get(event.pointerId)) requestAnimationFrame(() => { const last = moves.get(event.pointerId); if (last) { moves.set(event.pointerId, null); send(last); } });
-  moves.set(event.pointerId, touch(event, 2));
-};
-screen_.onpointerup = screen_.onpointercancel = (event) => {
-  if (!moves.has(event.pointerId)) return;
-  const last = moves.get(event.pointerId); moves.delete(event.pointerId);
-  if (last) send(last);
-  send(touch(event, 1));
-};
-screen_.oncontextmenu = (event) => event.preventDefault();
-screen_.addEventListener('wheel', (event) => {
-  event.preventDefault();
-  const spot = touch(event, 0), unit = event.deltaMode ? 1 : 1 / 60;
-  send({ type: 'scroll', x: spot.x, y: spot.y, dx: -event.deltaX * unit, dy: -event.deltaY * unit });
-}, { passive: false });
-
-const keyNames = { Enter: 'enter', Backspace: 'backspace', Delete: 'delete', Escape: 'back', ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Home: 'move_home', End: 'move_end', PageUp: 'page_up', PageDown: 'page_down' };
-screen_.onkeydown = (event) => {
-  if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
-  if (keyNames[event.key]) send({ type: 'key', name: keyNames[event.key] });
-  else if ([...event.key].length === 1) send({ type: 'text', text: event.key });
-  else return;
-  event.preventDefault();
-};
-document.addEventListener('paste', (event) => {
-  if (document.activeElement !== screen_) return;
-  event.preventDefault(); send({ type: 'text', text: event.clipboardData.getData('text') });
-});
-
-all('[data-key]').forEach((button) => { button.onclick = () => send({ type: 'key', name: button.dataset.key }); });
-all('[data-send]').forEach((button) => { button.onclick = () => send({ type: button.dataset.send }); });
-$('typing').onsubmit = (event) => { event.preventDefault(); if ($('text').value) { send({ type: 'text', text: $('text').value }); $('text').value = ''; } };
-$('clipboard').onclick = () => { wantClipboard = true; send({ type: 'clipboard' }); };
-$('dark').onclick = () => { dark = !dark; send({ type: 'screen', on: !dark }); $('dark').textContent = dark ? 'Включить экран телефона' : 'Погасить экран телефона'; };
-$('quality').onchange = () => send({ type: 'quality', name: $('quality').value });
-$('full').onclick = () => { if (document.fullscreenElement) document.exitFullscreen(); else if ($('stage').requestFullscreen) $('stage').requestFullscreen(); else flash('Этот браузер не умеет на весь экран', true); };
-function save(blob, name) { const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = name; link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 5000); }
-$('shot').onclick = () => { if (gotFrame) screen_.toBlob((blob) => save(blob, 'phone.png')); };
-
-// Panels
 
 function tab(name) { all('[data-tab]').forEach((one) => one.setAttribute('aria-selected', one.dataset.tab === name)); all('[data-panel]').forEach((one) => { one.hidden = one.dataset.panel !== name; }); }
 all('[data-tab]').forEach((one) => { one.onclick = () => tab(one.dataset.tab); });
-
-const fields = ['minutes', 'pause', 'since', 'until', 'feed', 'reels', 'search', 'query', 'topic', 'skip', 'max', 'day'];
-const picked = (name) => document.querySelector('input[name=' + name + ']:checked').value;
-try {
-  const kept = JSON.parse(localStorage.getItem('run') || '{}');
-  fields.forEach((id) => { if (kept[id] !== undefined) $(id).value = kept[id]; });
-  $('vpn').checked = !!kept.vpn;
-  ['mode', 'likes'].forEach((name) => { const one = document.querySelector('input[name=' + name + '][value="' + kept[name] + '"]'); if (one) one.checked = true; });
-} catch { /* an old or broken record */ }
-function modes() {
-  all('[data-mode]').forEach((one) => { one.hidden = !one.dataset.mode.split(' ').includes(picked('mode')); });
-  const steady = picked('mode') === 'steady';
-  $('minutes-name').textContent = steady ? 'Минут за заход' : 'Сколько минут'; $('max-name').textContent = steady ? 'Лайков за заход не больше' : 'Лайков за прогон не больше';
-}
-all('input[name=mode]').forEach((one) => { one.onchange = modes; }); modes();
-$('run').onsubmit = (event) => {
-  event.preventDefault();
-  localStorage.setItem('run', JSON.stringify({ ...Object.fromEntries(fields.map((id) => [id, $(id).value])), vpn: $('vpn').checked, mode: picked('mode'), likes: picked('likes') }));
-  const whole = (id) => Math.max(0, Math.floor(+$(id).value || 0));
-  const count = (id) => { const top = whole(id); return picked('mode') === 'exact' || !top ? top : 1 + Math.floor(Math.random() * top); };
-  const mode = picked('mode'), much = mode === 'auto' ? { minutes: whole('minutes') || 1 } : mode === 'steady' ? { steady: true, minutes: whole('minutes') || 1, pause: whole('pause'), since: $('since').value, until: $('until').value } : { feed: count('feed'), reels: count('reels'), search: count('search') };
-  press($('go'), () => ask('/api/start', { serial, ...much, query: $('query').value, topic: $('topic').value, skip: $('skip').value, likes: picked('likes'), max_likes: whole('max'), day_likes: whole('day'), need_vpn: $('vpn').checked }));
-};
-$('stop').onclick = () => press($('stop'), () => ask('/api/stop', { serial }));
-$('forget').onclick = () => { if (confirm('Забыть просмотренные посты и выученные слова этого телефона? Счёт лайков за сегодня останется.')) press($('forget'), async () => { await ask('/api/forget', { serial }); flash('Забыл, следующий прогон начнёт учиться заново'); }); };
-$('sees').onclick = () => press($('sees'), async () => save(new Blob([JSON.stringify(await ask('/api/sees', { serial }), null, 1)], { type: 'application/json' }), 'screen.json'));
+$('how').onclick = () => tab('phones');
 
 $('pair').onsubmit = (event) => { event.preventDefault(); press(event.submitter, async () => flash((await ask('/api/pair', { address: $('pair-address').value, code: $('pair-code').value })).text)); };
-$('connect').onsubmit = (event) => { event.preventDefault(); press(event.submitter, async () => choose(await ask('/api/connect', { address: $('address').value }))); };
+$('connect').onsubmit = (event) => { event.preventDefault(); press(event.submitter, async () => flash((await ask('/api/connect', { address: $('address').value })).text)); };
 
 $('tunnel-off').onsubmit = (event) => { event.preventDefault(); press($('tunnel-open'), () => ask('/api/tunnel', { open: true, mail: $('mail').value.split(/[\s,]+/).filter(Boolean) })); };
 $('tunnel-close').onclick = () => { if (confirm('Закрыть доступ? Все, кто вошёл из интернета, отключатся, и ссылка перестанет работать.')) press($('tunnel-close'), () => ask('/api/tunnel', { open: false })); };
