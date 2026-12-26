@@ -156,6 +156,8 @@
   .check.ok span { color: var(--ok); }
   .check.bad span { color: var(--bad); }
   .note { color: var(--muted); font-size: 13px; margin: 12px 0; }
+  #flash.bad { color: var(--bad); }
+  .run.bad b { color: var(--bad); }
   #flash { min-height: 1.5em; margin: -8px 0 12px; color: var(--gold); font-size: 13px; }
   .runs { margin-top: 8px; }
   .run { padding: 8px 0; border-top: 1px solid rgba(42, 32, 20, 0.08); }
@@ -317,6 +319,12 @@
             <label class="field"><span>Поиск</span><input id="search" type="number" min="0" value="4"></label>
           </div>
           <label class="field"><span>Слова поиска, русскими буквами</span><input id="query" type="text" value="нейросети"></label>
+          <div class="choices">
+            <label><input type="radio" name="likes" value="topic" checked> Лайкать по теме</label>
+            <label><input type="radio" name="likes" value="third"> Лайкать каждый третий</label>
+          </div>
+          <label class="field" id="topic-wrap"><span>Слова темы. Пусто: тема та же, что в поиске</span><input id="topic" type="text" placeholder="нейросети, ИИ, ChatGPT"></label>
+          <label class="field"><span>Лайков за прогон не больше</span><input id="max-likes" type="number" min="0" max="200" value="10"></label>
           <button class="go" id="go" type="submit">Запустить</button>
           <div class="tools"><button type="button" id="stop" disabled>Остановить</button></div>
         </form>
@@ -341,7 +349,9 @@
       <div class="card">
         <h2>Настройки</h2>
         <p class="note">Телефон по кабелю, команды напрямую. Повтор экрана Mac не используется.</p>
-        <p class="note">Лайк на каждый третий новый кадр, если сердце ещё не красное. Точка лайка каждый раз другая.</p>
+        <p class="note">Скрипт читает текст с кадра. Посты по теме смотрит дольше и лайкает, остальные пролистывает. Можно вернуть лайк на каждый третий.</p>
+        <p class="note">Рекламу пропускает, окна вроде «Не сейчас» закрывает. Три лайка подряд не встали: дальше только смотрит.</p>
+        <p class="note">Если Instagram ограничил действия или просит подтвердить личность, прогон останавливается и ничего не нажимает.</p>
         <p class="note">Комментарии и подписки не ставятся. В конце скрипт уходит с ролика на ленту.</p>
         <p class="note">Поиск набирает слова и открывает первый кадр.</p>
       </div>
@@ -491,7 +501,7 @@ function paintStatus() {
   $("#ip-line").textContent = status.ip || "";
   const runs = status.runs || [];
   $("#runs").innerHTML = runs.length ? runs.map((run) =>
-    "<div class='run'><b>" + run.at + " · " + run.state + "</b><br><span>" + esc(run.args) + "</span>" +
+    "<div class='run" + (/^(готово|идёт|остановлено)/.test(run.state) ? "" : " bad") + "'><b>" + esc(run.at) + " · " + esc(run.state) + "</b><br><span>" + esc(run.args) + "</span>" +
     (run.result ? "<br><span>" + esc(run.result) + "</span>" : "") + "</div>"
   ).join("") : "<p class='note'>Запусков ещё не было.</p>";
   const device = status.device;
@@ -507,24 +517,41 @@ function paintStatus() {
   if (mode === "phone") show(view);
 }
 
-function flash(text) { $("#flash").textContent = text || ""; }
+function flash(text, bad) {
+  $("#flash").textContent = text || "";
+  $("#flash").classList.toggle("bad", !!bad);
+}
+
+async function ask(url, options) {
+  const res = await fetch(url, options);
+  let data = {};
+  try { data = await res.json(); } catch (err) { /* the error below says enough */ }
+  if (!res.ok && !data.error) data.error = "Сервер ответил ошибкой " + res.status;
+  return { ok: res.ok, data };
+}
+
+async function loadStatus() {
+  const { ok, data } = await ask("/api/status?udid=" + encodeURIComponent(udid()));
+  if (!ok) { flash(data.error, true); return false; }
+  status = data;
+  paintStatus();
+  return true;
+}
 
 async function post(url, wait) {
   flash(wait || "Секунду, жму кнопку на телефоне.");
   try {
-    const res = await fetch(url, {
+    const { data } = await ask(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ udid: udid() })
     });
-    const data = await res.json();
-    flash(data.message || data.error || data.signature || data.ip || (data.ok ? "Готово." : "Кнопка не сработала."));
-    if (data.rows) status = data;
-    else status = await (await fetch("/api/status?udid=" + encodeURIComponent(udid()))).json();
-    paintStatus();
+    flash(data.error || data.message || data.signature || data.ip || "Готово.", !!data.error);
+    if (data.rows) { status = data; paintStatus(); }
+    else await loadStatus();
     return data;
   } catch (err) {
-    flash("Кнопка не дошла до телефона. Обнови страницу и нажми ещё раз.");
+    flash("Сервер не отвечает. Проверь, что web/server.py запущен.", true);
     return { ok: false };
   }
 }
@@ -532,12 +559,9 @@ async function post(url, wait) {
 async function check() {
   flash("Проверяю связь.");
   try {
-    const res = await fetch("/api/status?udid=" + encodeURIComponent(udid()));
-    status = await res.json();
-    flash("");
-    paintStatus();
+    if (await loadStatus()) flash("");
   } catch (err) {
-    flash("Связь со страницей пропала. Обнови её.");
+    flash("Сервер не отвечает. Проверь, что web/server.py запущен.", true);
   }
 }
 
@@ -576,17 +600,24 @@ const uptoWrap = $("#upto-wrap");
 function syncMode() {
   const random = form.mode.value === "random";
   exact.classList.toggle("hidden", random);
+  $("#topic-wrap").classList.toggle("hidden", form.likes.value !== "topic");
   uptoWrap.classList.toggle("hidden", !random);
 }
 form.addEventListener("change", syncMode);
+$("#topic").value = localStorage.getItem("warmup-topic") || "";
+$("#topic").addEventListener("input", () => localStorage.setItem("warmup-topic", $("#topic").value));
 syncMode();
 
 let wasRunning = false;
+let serverLost = false;
 async function pullLog() {
   let data;
   try {
-    data = await (await fetch("/log")).json();
+    const answer = await ask("/log");
+    if (!answer.ok) throw new Error(answer.data.error);
+    data = answer.data;
   } catch (err) {
+    serverLost = true;
     $("#go").disabled = true;
     $("#stop").disabled = true;
     $("#go").textContent = "Сервер не отвечает";
@@ -600,7 +631,11 @@ async function pullLog() {
   $("#go").textContent = data.running ? "Идёт" : "Запустить";
   const finished = wasRunning && !data.running;
   wasRunning = data.running;
-  if (finished) check();
+  if (finished || serverLost) { serverLost = false; await check(); }
+  if (finished) {
+    const last = (status && status.runs || [])[0];
+    if (last && last.result) flash(last.result, !/^готово/.test(last.state));
+  }
 }
 $("#stop").addEventListener("click", async () => {
   $("#stop").disabled = true;
@@ -619,23 +654,25 @@ form.addEventListener("submit", async (event) => {
     reels: Number($("#reels").value),
     search: Number($("#search").value),
     query: $("#query").value,
+    likes: form.likes.value,
+    topic: $("#topic").value,
+    maxLikes: $("#max-likes").value === "" ? 10 : Number($("#max-likes").value),
     udid: udid()
   };
   let problem = "";
   try {
-    const res = await fetch("/start", {
+    const { ok, data } = await ask("/start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body)
     });
-    const data = await res.json();
-    if (!res.ok) problem = data.error || "Не запустилось";
+    if (!ok) problem = data.error;
   } catch (err) {
     problem = "Сервер не отвечает. Проверь, что web/server.py запущен.";
   }
   await pullLog();
   if (!problem) await check();
-  flash(problem);
+  if (problem) flash(problem, true);
 });
 let frameSig = "";
 async function pullFrames() {

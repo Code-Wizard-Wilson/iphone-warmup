@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -44,7 +45,19 @@ STATE = "/tmp/warmup-panel.json"
 SHOT = "/tmp/phone-screen.png"
 FRAMES = "/tmp/warmup-frames"
 DIAG = "/tmp/warmup-diagnostics.json"
+FAULTS = "/tmp/warmup-server.log"
 PORT = 8765
+SILENCE = 8 * 60  # the longest honest pause in a run is about five minutes of reconnecting
+
+# Exit codes of warmup.swift.
+OUTCOMES = {
+    0: "готово",
+    1: "ошибка",
+    2: "ошибка",
+    3: "Instagram ограничил",
+    4: "нужен ты",
+    5: "готово без поиска",
+}
 
 # Never roll a personalization nonce and never toggle Developer Mode.
 # Both can reboot the phone. Mounting an image is allowed only from
@@ -72,6 +85,10 @@ def load_state():
             data = json.load(handle)
     except (OSError, json.JSONDecodeError):
         data = {}
+    if not isinstance(data, dict):
+        data = {}
+    if not isinstance(data.get("runs"), list):
+        data["runs"] = []
     if not os.path.exists(SHOT):
         data["screenAt"] = ""
     data.setdefault("control", False)
@@ -84,9 +101,23 @@ def load_state():
 
 def save_state(data):
     tmp = STATE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, ensure_ascii=False)
-    os.replace(tmp, STATE)
+    try:
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False)
+        os.replace(tmp, STATE)
+    except OSError:
+        # The history is worth less than the action it describes.
+        note_fault("не записал " + STATE)
+
+
+def note_fault(what):
+    text = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {what}\n{traceback.format_exc()}\n"
+    print(text, file=sys.stderr, flush=True)
+    try:
+        with open(FAULTS, "a", encoding="utf-8") as handle:
+            handle.write(text)
+    except OSError:
+        pass
 
 
 def patch_state(**kwargs):
@@ -97,10 +128,33 @@ def patch_state(**kwargs):
         return data
 
 
-def tail_line(text, fallback):
-    # Errors come in a box, its last line is only a border.
+def load_errors():
+    try:
+        with open(os.path.join(ROOT, "errors.json"), encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return []
+
+
+KNOWN_ERRORS = load_errors()
+
+
+def known_error(text):
+    low = text.lower()
+    for known in KNOWN_ERRORS:
+        if any(part.lower() in low for part in known["match"]):
+            return known
+    return None
+
+
+def explain(text, fallback):
+    """What went wrong, in words a person can act on."""
+    known = known_error(text)
+    if known:
+        return known["text"]
+    # Errors come in a box with a border below, long advice ends with a link.
     for line in reversed(text.splitlines()):
-        if any(ch.isalpha() for ch in line):
+        if any(ch.isalpha() for ch in line) and "://" not in line:
             return line.strip(" │|\t")
     return fallback
 
@@ -140,7 +194,18 @@ def build_label():
     return stamp
 
 
-def pmd(args, timeout=25, udid=None):
+def pmd(args, timeout=25, udid=None, tries=1):
+    """Repeats only what may pass by itself, like a dropped connection."""
+    while True:
+        code, out, err = pmd_once(args, timeout, udid)
+        tries -= 1
+        known = known_error(err)
+        if code in (0, 124, 127) or tries <= 0 or not (known and known["retry"]):
+            return code, out, err
+        time.sleep(1)
+
+
+def pmd_once(args, timeout, udid):
     env = os.environ.copy()
     if udid:
         env["PYMOBILEDEVICE3_UDID"] = udid
@@ -176,10 +241,10 @@ def parse_json(text):
 
 
 def list_devices():
-    code, out, err = pmd(["usbmux", "list"], timeout=15)
+    code, out, err = pmd(["usbmux", "list"], timeout=15, tries=2)
     rows = parse_json(out)
     if not isinstance(rows, list):
-        return [], tail_line(err, "usbmux не ответил")
+        return [], explain(err, "usbmux не ответил")
     devices = []
     for index, row in enumerate(rows, start=1):
         if not isinstance(row, dict):
@@ -197,10 +262,10 @@ def list_devices():
 
 
 def lockdown_info(udid):
-    code, out, err = pmd(["lockdown", "info"], timeout=20, udid=udid)
+    code, out, err = pmd(["lockdown", "info"], timeout=20, udid=udid, tries=2)
     data = parse_json(out)
     if not isinstance(data, dict):
-        return None, tail_line(err, "lockdown не ответил")
+        return None, explain(err, "lockdown не ответил")
     keep = (
         "DeviceName", "ProductType", "ProductVersion", "PasswordProtected",
         "TrustedHostAttached", "HostAttached", "UniqueDeviceID", "DeviceClass",
@@ -209,10 +274,10 @@ def lockdown_info(udid):
 
 
 def mounted_image(udid):
-    code, out, err = pmd(["mounter", "list"], timeout=20, udid=udid)
+    code, out, err = pmd(["mounter", "list"], timeout=20, udid=udid, tries=2)
     rows = parse_json(out)
     if not isinstance(rows, list):
-        return None, tail_line(err, "образ не прочитался")
+        return None, explain(err, "образ не прочитался")
     for row in rows:
         if isinstance(row, dict) and row.get("IsMounted"):
             return row, ""
@@ -220,19 +285,19 @@ def mounted_image(udid):
 
 
 def developer_mode(udid):
-    code, out, err = pmd(["mounter", "query-developer-mode-status"], timeout=20, udid=udid)
+    code, out, err = pmd(["mounter", "query-developer-mode-status"], timeout=20, udid=udid, tries=2)
     text = (out or "").strip().lower()
     if text in ("true", "false"):
         return text == "true", ""
-    return None, tail_line(err, "режим разработчика не прочитался")
+    return None, explain(err, "режим разработчика не прочитался")
 
 
 def wifi_facts(udid):
-    code, out, err = pmd(["lockdown", "get", "com.apple.mobile.wireless_lockdown"], timeout=20, udid=udid)
+    code, out, err = pmd(["lockdown", "get", "com.apple.mobile.wireless_lockdown"], timeout=20, udid=udid, tries=2)
     data = parse_json(out)
     if not isinstance(data, dict):
         data = {}
-    code2, out2, err2 = pmd(["diagnostics", "battery", "wifi"], timeout=20, udid=udid)
+    code2, out2, err2 = pmd(["diagnostics", "battery", "wifi"], timeout=20, udid=udid, tries=2)
     wifi = parse_json(out2)
     iface = ""
     if isinstance(wifi, dict):
@@ -355,12 +420,12 @@ def shoot(udid):
     if not acquire():
         return {"ok": False, "error": "Телефон занят другой проверкой."}
     try:
-        code, out, err = pmd(["developer", "dvt", "screenshot", SHOT], timeout=50, udid=udid)
+        code, out, err = pmd(["developer", "dvt", "screenshot", SHOT], timeout=50, udid=udid, tries=3)
     finally:
         phone_lock.release()
     if code != 0 or not os.path.exists(SHOT):
         patch_state(service=False)
-        return {"ok": False, "error": tail_line(err or out, "Снимок не вышел")}
+        return {"ok": False, "error": explain(err or out, "Снимок не вышел")}
     stamp = clock()
     patch_state(service=True, control=True, screenAt=stamp)
     return {"ok": True, "screenAt": stamp}
@@ -376,7 +441,7 @@ def press_home(udid):
     finally:
         phone_lock.release()
     if code != 0:
-        return {"ok": False, "error": tail_line(err or out, "Home не нажался")}
+        return {"ok": False, "error": explain(err or out, "Home не нажался")}
     patch_state(service=True, control=True)
     return {"ok": True, "message": "Home нажат"}
 
@@ -394,13 +459,13 @@ def connect(udid):
         if image is None:
             code, out, err = pmd(["mounter", "auto-mount"], timeout=120, udid=udid)
             if code != 0:
-                return {"ok": False, "error": tail_line(err or out, "Образ не встал")}
-        code, out, err = pmd(["developer", "dvt", "screenshot", SHOT], timeout=50, udid=udid)
+                return {"ok": False, "error": explain(err or out, "Образ не встал")}
+        code, out, err = pmd(["developer", "dvt", "screenshot", SHOT], timeout=50, udid=udid, tries=3)
     finally:
         phone_lock.release()
     if code != 0 or not os.path.exists(SHOT):
         patch_state(control=False, service=False)
-        return {"ok": False, "error": tail_line(err or out, "Служба не ответила")}
+        return {"ok": False, "error": explain(err or out, "Служба не ответила")}
     stamp = clock()
     patch_state(control=True, service=True, screenAt=stamp)
     return {"ok": True, "message": "Управление подключено", "screenAt": stamp}
@@ -492,8 +557,17 @@ def build():
         return "warmup.swift собирался дольше пяти минут"
     if done.returncode != 0:
         errors = [line for line in done.stderr.splitlines() if "error:" in line]
-        return "warmup.swift не собрался: " + (errors[0] if errors else tail_line(done.stderr, "нет причины"))
+        return "warmup.swift не собрался: " + (errors[0] if errors else explain(done.stderr, "нет причины"))
     return ""
+
+
+def end_process(child):
+    child.terminate()
+    try:
+        child.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait()
 
 
 def stop_warmup():
@@ -501,12 +575,7 @@ def stop_warmup():
     if not running():
         return {"ok": False, "error": "Сейчас ничего не идёт"}
     stopped = proc
-    proc.terminate()
-    try:
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait()
+    end_process(proc)
     return {"ok": True, "message": "Прогрев остановлен"}
 
 
@@ -515,6 +584,20 @@ def whole(value, default):
         return min(200, max(0, int(value)))
     except (TypeError, ValueError):
         return default
+
+
+def not_ready(udid):
+    """Why the run cannot start, or "". Cheaper to ask now than to fail a minute later."""
+    devices, err = list_devices()
+    if not any(not udid or device["udid"] == udid for device in devices):
+        if err:
+            return err
+        return "Выбранного iPhone нет на кабеле" if devices else "iPhone не виден по кабелю"
+    dev, err = developer_mode(udid)
+    if dev is False:
+        return "Режим разработчика выключен. Включи его: Настройки, Конфиденциальность и безопасность"
+    known = known_error(err) if dev is None else None
+    return known["text"] if known and not known["retry"] else ""
 
 
 def finish_run(rec_id, state, result):
@@ -528,17 +611,40 @@ def finish_run(rec_id, state, result):
         save_state(data)
 
 
-def watch_run(child, rec_id):
-    child.wait()
-    text = ""
-    if os.path.exists(LOG):
+def read_log(size):
+    try:
         with open(LOG, encoding="utf-8", errors="replace") as handle:
-            text = handle.read()[-800:]
-    lines = [line for line in text.splitlines() if line.strip()]
+            return handle.read()[-size:]
+    except OSError:
+        return ""
+
+
+def watch_run(child, rec_id):
+    hung = False
+    while True:
+        try:
+            child.wait(timeout=10)
+            break
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            quiet = time.time() - os.path.getmtime(LOG)
+        except OSError:
+            quiet = 0
+        if quiet > SILENCE:
+            hung = True
+            end_process(child)
+            break
+    lines = [line for line in read_log(2000).splitlines() if line.strip()]
+    last = lines[-1] if lines else ""
     if stopped is child:
         finish_run(rec_id, "остановлено", "")
-        return
-    finish_run(rec_id, "готово" if child.returncode == 0 else "ошибка", lines[-1] if lines else "")
+    elif hung:
+        finish_run(rec_id, "зависло", f"Молчал больше {SILENCE // 60} минут, остановил. Последнее: {last}")
+    elif child.returncode < 0:
+        finish_run(rec_id, "упало", f"Скрипт прервался сам, сигнал {-child.returncode}. Последнее: {last}")
+    else:
+        finish_run(rec_id, OUTCOMES.get(child.returncode, "ошибка"), last.removeprefix("СТОП: "))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -570,13 +676,15 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def read_body(self):
-        length = int(self.headers.get("Content-Length", "0") or 0)
-        raw = self.rfile.read(length) if length else b"{}"
+        """The JSON of the request, or None when it is not one."""
         try:
-            data = json.loads(raw.decode() or "{}")
-        except json.JSONDecodeError:
-            data = {}
-        return data if isinstance(data, dict) else {}
+            length = int(self.headers.get("Content-Length") or 0)
+            if not 0 <= length <= 65536:
+                return None
+            data = json.loads(self.rfile.read(length) or b"{}")
+        except ValueError:
+            return None
+        return data if isinstance(data, dict) else None
 
     def udid_of(self, body=None):
         if body and body.get("udid"):
@@ -594,9 +702,27 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(403)
         return False
 
+    def guarded(self, work):
+        """One bad request must not leave the page without an answer."""
+        try:
+            if self.from_this_page():
+                work()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the page was closed or reloaded
+        except Exception as exc:
+            note_fault(self.path)
+            try:
+                self.send_json(500, {"ok": False, "error": f"Ошибка сервера: {exc}. Подробности в {FAULTS}"})
+            except OSError:
+                pass
+
     def do_GET(self):
-        if not self.from_this_page():
-            return
+        self.guarded(self.answer_get)
+
+    def do_POST(self):
+        self.guarded(self.answer_post)
+
+    def answer_get(self):
         path = urlparse(self.path).path
         if path == "/api/devices":
             devices, err = list_devices()
@@ -606,11 +732,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, status_for(self.udid_of()))
             return
         if path == "/log":
-            text = ""
-            if os.path.exists(LOG):
-                with open(LOG, encoding="utf-8", errors="replace") as handle:
-                    text = handle.read()[-8000:]
-            self.send_json(200, {"running": running(), "text": text})
+            self.send_json(200, {"running": running(), "text": read_log(8000)})
             return
         if path == "/screen.png":
             self.send_file(SHOT, "image/png")
@@ -633,11 +755,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_error(404)
 
-    def do_POST(self):
-        if not self.from_this_page():
-            return
+    def answer_post(self):
         path = urlparse(self.path).path
         body = self.read_body()
+        if body is None:
+            self.send_json(400, {"ok": False, "error": "Запрос не разобрался"})
+            return
         udid = self.udid_of(body)
         if path == "/api/screen":
             result = shoot(udid)
@@ -682,7 +805,12 @@ class Handler(BaseHTTPRequestHandler):
             cmd += ["--feed", str(counts[0]), "--reels", str(counts[1]), "--search", str(counts[2])]
         else:
             cmd += ["--upto", str(max(1, whole(body.get("upto"), 5)))]
-        cmd += ["--query", query]
+        cmd += ["--query", query, "--max-likes", str(whole(body.get("maxLikes"), 10))]
+        if body.get("likes") == "third":
+            cmd += ["--likes", "third"]
+        topic = " ".join(str(body.get("topic") or "").split())
+        if topic:
+            cmd += ["--topic", topic]
         shown = list(cmd)
         udid = self.udid_of(body)
         if udid:
@@ -690,13 +818,16 @@ class Handler(BaseHTTPRequestHandler):
         if not acquire():
             return {"ok": False, "error": "Телефон занят другой проверкой."}
         try:
+            error = not_ready(udid)
+            if error:
+                return {"ok": False, "error": error}
             with open(LOG, "w", encoding="utf-8") as log:
                 proc = subprocess.Popen(
                     cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                     cwd=HOME, env={**os.environ, "PMD": PMD},
                 )
         except OSError as exc:
-            return {"ok": False, "error": f"Не запустился {WARMUP}: {exc.strerror}"}
+            return {"ok": False, "error": f"Не запустился прогрев: {exc.strerror}"}
         finally:
             phone_lock.release()
         rec_id = remember_run(shown, query)
