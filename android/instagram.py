@@ -754,6 +754,7 @@ class Hands:
         self.app, self.package = app, package or app.packages[0]
         self.whose = () if user is None else ("--user", user)
         self.main = 0
+        self.explained = False  # whether the log already tells why the cable breaks
         self.size = self.density = None
 
     def shell(self, *words, **options):
@@ -791,10 +792,22 @@ class Hands:
                 except Problem:
                     pass
                 else:
+                    cable = not re.search(r":|_adb-tls", self.serial + address)
                     self.serial = self.reader.serial = address
                     self.reader.close()
                     if told:
                         self.log("телефон снова на связи, продолжаю")
+                    if cable and (told or not self.explained):
+                        self.explained = True
+                        # The break itself may have been noticed late.
+                        lost = self.adb.outages(address, time.monotonic() - began + 45)
+                        if lost:
+                            self.log("у телефона пропадало и питание, раз: %d. Это кабель, разъём, разветвитель или порт. "
+                                     "Без кабеля: «Подключить телефон», «На Wi-Fi»" % lost)
+                        elif lost == 0:
+                            self.log("связь по кабелю моргнула, а питание не пропадало. Если повторяется, перейди на Wi-Fi: "
+                                     "«Подключить телефон», «На Wi-Fi»")
+                    if told:
                         for words in (("input", "keyevent", "KEYCODE_WAKEUP"), ("wm", "dismiss-keyguard")):
                             try:
                                 self.adb.shell(address, *words)

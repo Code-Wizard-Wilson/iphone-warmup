@@ -176,6 +176,26 @@ class Adb:
             titles.append(title)
         return found
 
+    def outages(self, serial, seconds):
+        """How many times power by the cable went away lately, by the phone's own log. None when the log does not tell.
+
+        Android writes [status, health, present, plugged, technology] whenever one of them changes, plugged is 0
+        without power.
+        """
+        try:
+            now = float(self.shell(serial, "date", "+%s", timeout=5))
+            log = self.shell(serial, "logcat", "-d", "-b", "events", "-v", "epoch", "-s", "battery_status", timeout=10)
+        except (Problem, ValueError):
+            return None
+        seen = [(float(when), plugged != "0") for when, plugged in
+                re.findall(r"^\s*(\d+\.\d+)\s.*battery_status\s*: \[\d+,\d+,\w+,(\d+),", log, re.M)]
+        lost, power = 0, True
+        for when, plugged in seen:
+            lost += power and not plugged and when > now - seconds
+            power = plugged
+        # Nothing at all may mean that the log is closed or already overwritten.
+        return lost if lost or any(when <= now - seconds for when, _ in seen) else None
+
     def address(self, serial):
         """The phone's address in the local network, not the one of a VPN on it."""
         lines = self.shell(serial, "ip", "-o", "-4", "addr", "show", "up")
